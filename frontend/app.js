@@ -2,22 +2,36 @@ const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 
 const instructionCodes = {
-  "普通对话（不传指令）": "",
-  "症状自查（zzzc）": "zzzc",
-  "用药建议（yyjy）": "yyjy",
-  "报告解读（bgjd）": "bgjd",
-  "拍皮肤（pf）": "pf",
+  "General Consultation (common)": "common",
+  "AI Clinic / Symptom Checker (zzzc)": "zzzc",
+  "Health Examination Report Explanation": "healthExaminationReportExplain",
+  "Multi-type Report Explanation V2": "multipleReportsExplainV2",
+  "Single-image Active Consultation": "imageActiveConsultation",
+  "Multimodal Model": "multimodal",
+  "Continue Consultation": "continueDial",
+  "Health Consultation (documentation example)": "healthConsult",
+  "Medication Advice (yyjy · Legacy)": "yyjy",
+  "Report Explanation (bgjd · Legacy)": "bgjd",
+  "Hospital Recommendation (yytj · Legacy)": "yytj",
+  "Department Recommendation (kstj · Legacy)": "kstj",
+  "Skin Analysis (pf · Legacy)": "pf",
 };
 
 const state = {
   configured: false,
+  secretConfigured: false,
+  savedAppId: "",
   token: "not_fetched",
   requestStatus: "idle",
   running: false,
   uid: makeId("u_"),
-  reqId: makeId("req_"),
+  chatId: makeUuid(),
+  traceId: makeUuid(),
   files: [],
   frames: [],
+  historyEnabled: true,
+  historyDraft: "[]",
+  logTab: "raw",
   controller: null,
   activeTurn: null,
   manualJson: false,
@@ -26,9 +40,9 @@ const state = {
 };
 
 const statusCopy = {
-  authenticating: ["正在鉴权", "正在获取或复用 accessToken…"],
-  requesting: ["正在请求", "已向晓医 V3.5 SSE 接口发起 POST 请求…"],
-  streaming: ["正在响应", "正在接收晓医流式返回…"],
+  authenticating: ["Authenticating", "Obtaining or reusing the accessToken…"],
+  requesting: ["Sending request", "POST request sent to the Xiaoyi V3.5 SSE endpoint…"],
+  streaming: ["Streaming response", "Receiving the Xiaoyi event stream…"],
 };
 
 function makeId(prefix = "") {
@@ -36,6 +50,13 @@ function makeId(prefix = "") {
     globalThis.crypto?.randomUUID?.().replaceAll("-", "") ??
     Math.random().toString(16).slice(2) + Date.now().toString(16);
   return `${prefix}${value.slice(0, 28)}`;
+}
+
+function makeUuid() {
+  return (
+    globalThis.crypto?.randomUUID?.() ??
+    `${makeId().slice(0, 8)}-${makeId().slice(0, 4)}-4${makeId().slice(0, 3)}-a${makeId().slice(0, 3)}-${makeId().slice(0, 12)}`
+  );
 }
 
 function nowLabel() {
@@ -65,17 +86,59 @@ function selectedInstruction() {
 }
 
 function instructionShort(label = selectedInstruction()) {
-  return label.split("（")[0];
+  return label.split(" (")[0];
+}
+
+function parseJsonField(selector, field, { emptyObjectAsNull = false } = {}) {
+  const raw = $(selector).value.trim();
+  if (!raw) return null;
+  try {
+    const value = JSON.parse(raw);
+    if (
+      emptyObjectAsNull &&
+      value &&
+      !Array.isArray(value) &&
+      typeof value === "object" &&
+      !Object.keys(value).length
+    ) {
+      return null;
+    }
+    return value;
+  } catch (error) {
+    throw new Error(`Invalid JSON in ${field}: ${error.message}`);
+  }
 }
 
 function collectPayload() {
+  const historyValue = $("#historyEnabledToggle").checked
+    ? parseJsonField("#historyInput", "history")
+    : null;
   return {
-    instruction: selectedInstruction(),
+    input_scene: instructionCodes[selectedInstruction()],
     message: $("#messageInput").value,
     uid: $("#anonymousToggle").checked ? "" : $("#uidInput").value.trim(),
-    req_id: $("#reqIdInput").value.trim(),
-    deep_thinking: $("#deepThinking").checked,
-    files: state.files.map((file) => ({ url: file.url, type: file.type })),
+    chat_id: $("#chatIdInput").value.trim(),
+    trace_id: $("#traceIdInput").value.trim(),
+    thinking: $("#thinkingSelect").value,
+    interaction_mode: $("#interactionModeInput").value.trim(),
+    interaction_style: $("#interactionStyleInput").value.trim(),
+    lang: $("#langSelect").value,
+    device_type: $("#deviceTypeSelect").value,
+    files: state.files.map((file) => ({
+      input_media_id: file.inputMediaId,
+      url: file.inputMediaId,
+      type: file.type,
+      file_source: file.fileSource,
+    })),
+    history_enabled: $("#historyEnabledToggle").checked,
+    history: historyValue,
+    background: parseJsonField("#backgroundInput", "background"),
+    dial_status: parseJsonField("#dialStatusInput", "dialStatus", {
+      emptyObjectAsNull: true,
+    }),
+    ext_params: parseJsonField("#extParamsInput", "extParams", {
+      emptyObjectAsNull: true,
+    }),
   };
 }
 
@@ -93,11 +156,19 @@ async function loadConfigStatus() {
   try {
     const config = await apiJson("/api/config/status");
     state.configured = config.configured;
+    state.secretConfigured = Boolean(config.secretConfigured);
+    state.savedAppId = config.appId || "";
     state.token = config.token;
     state.requestStatus = config.requestStatus ?? "idle";
     if (config.baseUrl && !$("#apiBaseUrlInput").value) {
       $("#apiBaseUrlInput").value = config.baseUrl;
     }
+    if (config.appId && !$("#apiAppIdInput").value) {
+      $("#apiAppIdInput").value = config.appId;
+    }
+    $("#apiSecretInput").placeholder = config.secretConfigured
+      ? "Saved; leave blank to keep the current secret"
+      : "Enter the secret provided by Xiaoyi";
     renderConnection(config);
   } catch (error) {
     state.configured = false;
@@ -111,90 +182,119 @@ function renderConnection(config = {}) {
   pill.classList.remove("is-ready", "is-error", "is-busy");
   if (state.running) {
     pill.classList.add("is-busy");
-    setText("#connectionLabel", "正在请求");
+    setText("#connectionLabel", "Request in progress");
   } else if (state.configured && state.token !== "invalid") {
     pill.classList.add("is-ready");
     setText(
       "#connectionLabel",
-      state.token === "valid" ? "Token 有效" : "API 配置就绪",
+      state.token === "valid" ? "Token valid" : "API configured",
     );
   } else {
     pill.classList.add("is-error");
     setText(
       "#connectionLabel",
-      state.configured ? "Token 获取失败" : "API 尚未配置",
+      state.configured ? "Token request failed" : "API not configured",
     );
   }
 
-  setText("#apiStatus", state.configured ? "已配置" : "未配置");
+  setText("#apiStatus", state.configured ? "Configured" : "Not configured");
   setText(
     "#tokenStatus",
     state.token === "valid"
-      ? "有效"
+      ? "Valid"
       : state.token === "fetching"
-        ? "获取中"
+        ? "Obtaining"
         : state.token === "invalid"
-          ? "获取失败"
-          : "尚未获取",
+          ? "Failed"
+          : "Not obtained",
   );
   setText(
     "#wsStatus",
     {
-      idle: "空闲",
-      authenticating: "鉴权中",
-      requesting: "请求中",
-      streaming: "流式响应中",
-      completed: "已完成",
-      cancelled: "已取消",
-      error: "错误",
+      idle: "Idle",
+      authenticating: "Authenticating",
+      requesting: "Requesting",
+      streaming: "Streaming",
+      completed: "Completed",
+      cancelled: "Cancelled",
+      error: "Error",
     }[state.requestStatus] ?? state.requestStatus,
   );
 
   const note = $("#configNote");
   if (state.configured) {
-    const source = config.source === "runtime" ? "当前页面提交的内存配置" : "本地 .env";
-    note.textContent = `当前使用${source}${config.baseUrl ? `：${config.baseUrl}` : ""}。页面不会显示 secret 或完整 Token。`;
+    const source = config.persisted
+      ? "the persisted local .env configuration"
+      : config.source === "runtime"
+        ? "the in-memory configuration submitted from this page"
+        : "environment-variable configuration";
+    note.textContent = `Currently using ${source}${config.baseUrl ? `: ${config.baseUrl}` : ""}. The page never displays the secret or complete Token.`;
   } else {
-    const missing = config.missing?.length ? config.missing.join("、") : "API 配置";
-    note.textContent = `请在项目 .env 中配置 ${missing}，保存后刷新本页面。`;
+    const missing = config.missing?.length ? config.missing.join(", ") : "the API credentials";
+    note.textContent = `Configure ${missing} in the project .env file, save it, and refresh this page.`;
   }
 }
 
 function updateIdentity() {
   state.uid = $("#uidInput").value.trim();
-  state.reqId = $("#reqIdInput").value.trim();
+  state.chatId = $("#chatIdInput").value.trim();
+  state.traceId = $("#traceIdInput").value.trim();
   const anonymous = $("#anonymousToggle").checked;
   $("#uidInput").disabled = anonymous;
-  const visibleUid = anonymous ? "anonymous" : state.uid || "未填写";
+  const visibleUid = anonymous ? "anonymous" : state.uid || "Not provided";
   setText("#identityShort", visibleUid.length > 13 ? `${visibleUid.slice(0, 11)}…` : visibleUid);
   setText("#identityUid", visibleUid);
-  setText("#identityReqId", state.reqId || "未填写");
+  setText("#identityChatId", state.chatId || "Not provided");
+  setText("#identityTraceId", state.traceId || "Not provided");
 }
 
 function regenerateIds() {
   state.uid = makeId("u_");
-  state.reqId = makeId("req_");
+  state.chatId = makeUuid();
+  state.traceId = makeUuid();
   $("#uidInput").value = state.uid;
-  $("#reqIdInput").value = state.reqId;
+  $("#chatIdInput").value = state.chatId;
+  $("#traceIdInput").value = state.traceId;
   updateIdentity();
   schedulePreview();
 }
 
 function detectInstruction(text) {
-  if (/皮肤|皮疹|痘|拍照/.test(text)) return "拍皮肤（pf）";
-  if (/报告|体检|化验|检查单/.test(text)) return "报告解读（bgjd）";
-  if (/药|服用|吃吗|剂量|布洛芬|阿莫西林/.test(text)) return "用药建议（yyjy）";
-  if (/头疼|头痛|恶心|发烧|咳嗽|症状|不舒服/.test(text)) return "症状自查（zzzc）";
-  return "普通对话（不传指令）";
+  if (/skin|rash|acne|photo|皮肤|皮疹|痘|拍照/i.test(text)) {
+    return "Single-image Active Consultation";
+  }
+  if (/report|examination|laboratory|test result|报告|体检|化验|检查单/i.test(text)) {
+    return "Health Examination Report Explanation";
+  }
+  if (/medicine|medication|dose|ibuprofen|amoxicillin|药|服用|吃吗|剂量|布洛芬|阿莫西林/i.test(text)) {
+    return "Medication Advice (yyjy · Legacy)";
+  }
+  if (/headache|nausea|fever|cough|symptom|unwell|头疼|头痛|恶心|发烧|咳嗽|症状|不舒服/i.test(text)) {
+    return "AI Clinic / Symptom Checker (zzzc)";
+  }
+  return "General Consultation (common)";
 }
 
 function updateModeSummary(autoDetect = false) {
   const instruction = selectedInstruction();
-  setText("#modeName", `${instructionShort(instruction)}${autoDetect ? " · 自动识别" : ""}`);
-  setText("#reasoningMode", $("#deepThinking").checked ? "深度思考" : "标准回答");
-  if (instructionCodes[instruction] === "pf") {
+  setText("#modeName", `${instructionShort(instruction)}${autoDetect ? " · Auto-detected" : ""}`);
+  const thinkingLabels = {
+    disabled: "Standard response",
+    enabled: "Deep reasoning",
+    auto: "Automatic reasoning",
+  };
+  setText("#reasoningMode", thinkingLabels[$("#thinkingSelect").value]);
+  if (
+    ["pf", "imageActiveConsultation"].includes(instructionCodes[instruction])
+  ) {
     if (state.files.length > 1) state.files = state.files.slice(0, 1);
-    if (!state.files.length) state.files.push({ url: "", type: "image" });
+    if (!state.files.length) {
+      state.files.push({
+        inputMediaId: "",
+        type: "image",
+        fileSource: "current",
+      });
+    }
     state.files[0].type = "image";
   }
   renderFiles();
@@ -204,59 +304,116 @@ function updateComposer() {
   const input = $("#messageInput");
   input.style.height = "auto";
   input.style.height = `${Math.min(input.scrollHeight, 190)}px`;
-  setText("#charCount", `${input.value.length} 字`);
+  setText("#charCount", `${input.value.length} characters`);
   updateSendState();
 }
 
 function updateSendState() {
   const hasContent =
     $("#messageInput").value.trim() ||
-    state.files.some((file) => file.url.trim());
+    state.files.some((file) => file.inputMediaId.trim());
   $("#sendBtn").disabled = !hasContent || state.running;
+}
+
+function isHttpUrl(value) {
+  return /^https?:\/\//i.test(value.trim());
+}
+
+async function resolveImageFile(file) {
+  const fileUrl = file.inputMediaId.trim();
+  if (!isHttpUrl(fileUrl) || file.resolving) return;
+
+  file.resolving = true;
+  file.status = "Resolving image URL with Xiaoyi OCR…";
+  renderFiles();
+  try {
+    const result = await apiJson("/api/media/resolve-image", {
+      method: "POST",
+      body: JSON.stringify({
+        file_url: fileUrl,
+        uid: $("#anonymousToggle").checked ? "" : $("#uidInput").value.trim(),
+      }),
+    });
+    if (!result.ok) throw new Error(result.error);
+    file.sourceUrl = fileUrl;
+    file.inputMediaId = result.inputMediaId;
+    file.type = "image";
+    file.status = `Ready · inputMediaId ${result.inputMediaId}`;
+    showToast("Image processed and attached");
+    schedulePreview();
+    updateSendState();
+  } catch (error) {
+    file.status = `Image processing failed: ${error.message}`;
+  } finally {
+    file.resolving = false;
+    renderFiles();
+  }
 }
 
 function renderFiles() {
   const list = $("#fileList");
   list.replaceChildren();
-  const isPf = instructionCodes[selectedInstruction()] === "pf";
+  const imageOnly = ["pf", "imageActiveConsultation"].includes(
+    instructionCodes[selectedInstruction()],
+  );
   state.files.forEach((file, index) => {
     const row = document.createElement("div");
     row.className = "file-row";
 
-    const url = document.createElement("input");
-    url.type = "url";
-    url.placeholder = "https://example.com/file.pdf";
-    url.value = file.url;
-    url.setAttribute("aria-label", `文件 ${index + 1} URL`);
-    url.addEventListener("input", () => {
-      file.url = url.value;
+    const mediaId = document.createElement("input");
+    mediaId.type = "text";
+    mediaId.placeholder = "Public image URL or existing inputMediaId";
+    mediaId.value = file.inputMediaId;
+    mediaId.setAttribute("aria-label", `File ${index + 1} inputMediaId`);
+    mediaId.addEventListener("input", () => {
+      file.inputMediaId = mediaId.value;
+      file.sourceUrl = "";
+      file.status = "";
       schedulePreview();
       updateSendState();
+      renderResolveButton();
     });
 
     const type = document.createElement("select");
-    type.setAttribute("aria-label", `文件 ${index + 1} 类型`);
+    type.setAttribute("aria-label", `File ${index + 1} type`);
     [
-      ["auto", "自动识别"],
       ["image", "image"],
       ["pdf", "pdf"],
+      ["voice", "voice"],
     ].forEach(([value, label]) => {
       const option = document.createElement("option");
       option.value = value;
       option.textContent = label;
       type.append(option);
     });
-    type.value = isPf ? "image" : file.type;
-    type.disabled = isPf;
+    type.value = imageOnly ? "image" : file.type;
+    type.disabled = imageOnly;
     type.addEventListener("change", () => {
       file.type = type.value;
+      schedulePreview();
+    });
+
+    const source = document.createElement("select");
+    source.setAttribute("aria-label", `File ${index + 1} source`);
+    [
+      ["current", "current"],
+      ["history", "history"],
+    ].forEach(([value, label]) => {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = label;
+      source.append(option);
+    });
+    source.value = file.fileSource;
+    source.addEventListener("change", () => {
+      file.fileSource = source.value;
       schedulePreview();
     });
 
     const remove = document.createElement("button");
     remove.type = "button";
     remove.textContent = "×";
-    remove.title = "删除文件";
+    remove.title = "Remove file";
     remove.addEventListener("click", () => {
       state.files.splice(index, 1);
       renderFiles();
@@ -264,17 +421,48 @@ function renderFiles() {
       updateSendState();
     });
 
-    row.append(url, type, remove);
+    const resolve = document.createElement("button");
+    resolve.type = "button";
+    resolve.className = "resolve-file-button";
+    const renderResolveButton = () => {
+      resolve.hidden = !isHttpUrl(mediaId.value);
+      resolve.textContent = file.resolving ? "Resolving…" : "Get media ID";
+      resolve.disabled = Boolean(file.resolving);
+    };
+    resolve.addEventListener("click", () => resolveImageFile(file));
+    renderResolveButton();
+
+    row.append(mediaId, type, source, resolve, remove);
+    if (file.status) {
+      const status = document.createElement("small");
+      status.className = file.status.startsWith("Image processing failed")
+        ? "file-status error"
+        : "file-status";
+      status.textContent = file.status;
+      row.append(status);
+    } else if (file.sourceUrl) {
+      const status = document.createElement("small");
+      status.className = "file-status";
+      status.textContent = `Resolved from ${file.sourceUrl}`;
+      row.append(status);
+    }
     list.append(row);
   });
 
-  $("#addFileBtn").disabled = isPf || state.files.length >= 5;
+  $("#addFileBtn").disabled = imageOnly || state.files.length >= 5;
 }
 
 function addFile() {
   if (state.files.length >= 5) return;
-  const isPf = instructionCodes[selectedInstruction()] === "pf";
-  state.files.push({ url: "", type: isPf ? "image" : "auto" });
+  const imageOnly = ["pf", "imageActiveConsultation"].includes(
+    instructionCodes[selectedInstruction()],
+  );
+  state.files.push({
+    inputMediaId: "",
+    type: "image",
+    fileSource: "current",
+    status: "",
+  });
   renderFiles();
 }
 
@@ -285,8 +473,8 @@ function schedulePreview() {
 
 async function refreshPreview(force = false) {
   if (state.manualJson && !force) return true;
-  const payload = collectPayload();
   try {
+    const payload = collectPayload();
     const result = await apiJson("/api/request/preview", {
       method: "POST",
       body: JSON.stringify(payload),
@@ -300,7 +488,7 @@ async function refreshPreview(force = false) {
     state.manualJson = false;
     return true;
   } catch (error) {
-    $("#jsonError").textContent = `请求预览失败：${error.message}`;
+      $("#jsonError").textContent = `Request preview failed: ${error.message}`;
     return false;
   }
 }
@@ -311,15 +499,34 @@ function parseEditorJson() {
     $("#jsonError").textContent = "";
     return request;
   } catch (error) {
-    $("#jsonError").textContent = `JSON 格式错误：${error.message}`;
+    $("#jsonError").textContent = `Invalid JSON: ${error.message}`;
     openDeveloper("request");
     return null;
   }
 }
 
+function closePopovers() {
+  $$(".popover").forEach((item) => (item.hidden = true));
+}
+
+function setLogTab(tab) {
+  state.logTab = tab;
+  $$("[data-log-tab]").forEach((button) => {
+    button.classList.toggle("active", button.dataset.logTab === tab);
+  });
+  renderFrameList();
+}
+
 function openDeveloper(tab = "request") {
+  closePopovers();
   $(".app-shell").classList.add("developer-open");
   switchDeveloperTab(tab);
+  if (tab === "response") {
+    const hasError = state.frames.some(
+      (entry) => entry.kinds?.includes("errors") || entry.kind === "errors",
+    );
+    setLogTab(hasError ? "errors" : state.logTab);
+  }
 }
 
 function closeDeveloper() {
@@ -348,7 +555,9 @@ function createMessageTurn(message, instruction) {
   meta.textContent = `${instructionShort(instruction)}${code ? ` · ${code}` : ""}`;
   const bubble = document.createElement("div");
   bubble.className = "user-bubble";
-  bubble.textContent = message || `已附加 ${state.files.filter((file) => file.url).length} 个文件`;
+  bubble.textContent =
+    message ||
+    `${state.files.filter((file) => file.inputMediaId).length} file(s) attached`;
   user.append(meta, bubble);
 
   const assistant = document.createElement("div");
@@ -369,36 +578,51 @@ function createMessageTurn(message, instruction) {
   const reasoningToggle = document.createElement("button");
   reasoningToggle.className = "reasoning-toggle";
   reasoningToggle.type = "button";
-  reasoningToggle.innerHTML = "<span>深度思考</span><span>收起</span>";
+  reasoningToggle.innerHTML = "<span>Deep reasoning</span><span>Collapse</span>";
   const reasoningContent = document.createElement("div");
   reasoningContent.className = "reasoning-content";
   reasoningToggle.addEventListener("click", () => {
     reasoningContent.hidden = !reasoningContent.hidden;
-    reasoningToggle.lastElementChild.textContent = reasoningContent.hidden ? "展开" : "收起";
+    reasoningToggle.lastElementChild.textContent = reasoningContent.hidden ? "Expand" : "Collapse";
   });
   reasoningCard.append(reasoningToggle, reasoningContent);
 
   const answer = document.createElement("div");
   answer.className = "answer-content typing-caret";
+
+  const toolPanel = document.createElement("section");
+  toolPanel.className = "tool-panel";
+  toolPanel.hidden = true;
+  const toolHeading = document.createElement("div");
+  toolHeading.className = "tool-heading";
+  toolHeading.textContent = "Tool Calls";
+  const toolList = document.createElement("div");
+  toolList.className = "tool-list";
+  toolPanel.append(toolHeading, toolList);
+
+  const responseMeta = document.createElement("div");
+  responseMeta.className = "response-meta";
+  responseMeta.hidden = true;
+
   const toolbar = document.createElement("div");
   toolbar.className = "answer-toolbar";
   toolbar.hidden = true;
   const copy = document.createElement("button");
   copy.type = "button";
-  copy.textContent = "复制回答";
+  copy.textContent = "Copy answer";
   copy.addEventListener("click", async () => {
     await navigator.clipboard.writeText(answer.textContent);
-    showToast("回答已复制");
+    showToast("Answer copied");
   });
   const log = document.createElement("button");
   log.type = "button";
-  log.textContent = "查看响应日志";
+  log.textContent = "View response logs";
   log.addEventListener("click", () => openDeveloper("response"));
   const completion = document.createElement("span");
   completion.className = "completion-label";
   toolbar.append(copy, log, completion);
 
-  assistant.append(banner, reasoningCard, answer, toolbar);
+  assistant.append(banner, reasoningCard, toolPanel, answer, responseMeta, toolbar);
   turn.append(user, assistant);
   $("#messageList").append(turn);
 
@@ -409,7 +633,10 @@ function createMessageTurn(message, instruction) {
     bannerDesc,
     reasoningCard,
     reasoningContent,
+    toolPanel,
+    toolList,
     answer,
+    responseMeta,
     toolbar,
     log,
     completion,
@@ -425,19 +652,118 @@ function updateTurnStatus(kind, title, description) {
   turn.bannerDesc.textContent = description;
 }
 
+function formatDuration(milliseconds) {
+  if (milliseconds === null || milliseconds === undefined) return "—";
+  if (milliseconds < 1000) return `${milliseconds} ms`;
+  return `${(milliseconds / 1000).toFixed(2)} s`;
+}
+
+function renderToolCalls(turn, tools = []) {
+  turn.toolList.replaceChildren();
+  turn.toolPanel.hidden = !tools.length;
+  tools.forEach((tool, index) => {
+    const card = document.createElement("article");
+    card.className = `tool-call ${tool.status || "started"}`;
+    const header = document.createElement("div");
+    header.className = "tool-call-header";
+    const title = document.createElement("strong");
+    title.textContent = tool.toolName || tool.toolCode || `Tool ${index + 1}`;
+    const status = document.createElement("span");
+    status.textContent = {
+      started: "Started",
+      arguments: "Arguments ready",
+      ended: "Call ended",
+      completed: "Result received",
+    }[tool.status] || tool.status || "Processing";
+    header.append(title, status);
+
+    const details = document.createElement("div");
+    details.className = "tool-call-details";
+    if (tool.toolCode) {
+      const code = document.createElement("code");
+      code.textContent = tool.toolCode;
+      details.append(code);
+    }
+    if (tool.elapsedMs !== null && tool.elapsedMs !== undefined) {
+      const elapsed = document.createElement("span");
+      elapsed.textContent = formatDuration(tool.elapsedMs);
+      details.append(elapsed);
+    }
+
+    card.append(header, details);
+    if (tool.args !== null && tool.args !== undefined) {
+      const args = document.createElement("pre");
+      args.textContent = `Arguments\n${JSON.stringify(tool.args, null, 2)}`;
+      card.append(args);
+    }
+    if (tool.response !== null && tool.response !== undefined) {
+      const result = document.createElement("pre");
+      result.textContent = `Result\n${JSON.stringify(tool.response, null, 2)}`;
+      card.append(result);
+    }
+    turn.toolList.append(card);
+  });
+}
+
+function applyTurnSummary(summary) {
+  const turn = state.activeTurn;
+  if (!turn || !summary) return;
+  if (typeof summary.answer === "string") turn.answer.textContent = summary.answer;
+  if (typeof summary.reasoning === "string" && summary.reasoning) {
+    turn.reasoningCard.hidden = false;
+    turn.reasoningContent.textContent = summary.reasoning;
+  }
+  renderToolCalls(turn, summary.tools);
+
+  const timing = summary.timing || {};
+  const metaItems = [
+    summary.currentEvent && `Event ${summary.currentEvent}`,
+    `First output ${formatDuration(timing.firstOutputMs)}`,
+    `Total ${formatDuration(timing.totalMs)}`,
+    summary.finishReason && `Finish reason ${summary.finishReason}`,
+    summary.chatId && `chatId ${summary.chatId}`,
+    summary.traceId && `traceId ${summary.traceId}`,
+  ].filter(Boolean);
+  turn.responseMeta.replaceChildren(
+    ...metaItems.map((text) => {
+      const item = document.createElement("span");
+      item.textContent = text;
+      return item;
+    }),
+  );
+  turn.responseMeta.hidden = !metaItems.length;
+
+  if (!summary.completed && !summary.error && summary.currentEvent) {
+    updateTurnStatus(
+      "",
+      `Streaming · ${summary.currentEvent}`,
+      `${summary.eventCount ?? state.frames.length} SSE event(s) received`,
+    );
+  }
+  $("#conversation").scrollTop = $("#conversation").scrollHeight;
+}
+
+function getVisibleFrames() {
+  const active = state.logTab;
+  return state.frames.filter(
+    (entry) => entry.kinds?.includes(active) || entry.kind === active,
+  );
+}
+
 function renderFrameList() {
   const list = $("#frameList");
   list.replaceChildren();
+  const visibleFrames = getVisibleFrames();
   setText("#frameBadge", String(state.frames.length));
-  if (!state.frames.length) {
+  if (!visibleFrames.length) {
     const empty = document.createElement("div");
     empty.className = "panel-empty";
-    empty.textContent = "发送请求后，原始 SSE 事件会显示在这里。";
+    empty.textContent = "Response content for the selected category will appear here after a request is sent.";
     list.append(empty);
     return;
   }
 
-  [...state.frames].reverse().forEach((entry) => {
+  [...visibleFrames].reverse().forEach((entry) => {
     const item = document.createElement("div");
     item.className = "frame-item";
     const summary = document.createElement("button");
@@ -451,14 +777,14 @@ function renderFrameList() {
     code.textContent = String(entry.statusCode ?? "—");
     const message = document.createElement("span");
     message.className = "frame-message";
-    message.textContent = entry.statusMessage || "响应帧";
+    message.textContent = entry.statusMessage || "Response event";
     const time = document.createElement("span");
     time.className = "frame-time";
     time.textContent = entry.time;
     const raw = document.createElement("pre");
     raw.className = "frame-json";
     raw.textContent = JSON.stringify(entry.frame, null, 2);
-    raw.hidden = true;
+    raw.hidden = !entry.kinds?.includes("errors");
     summary.addEventListener("click", () => (raw.hidden = !raw.hidden));
     summary.append(seq, code, message, time);
     item.append(summary, raw);
@@ -475,12 +801,41 @@ function setRunning(running) {
   updateSendState();
 }
 
+function recordErrorLog(message, details = {}) {
+  const entry = {
+    seq: state.frames.length + 1,
+    frame: {
+      type: "error",
+      stage: details.stage ?? "client",
+      message,
+      summary: details.summary ?? null,
+      diagnostics: details.diagnostics ?? null,
+    },
+    raw: message,
+    statusCode: details.statusCode ?? "ERROR",
+    statusMessage: details.statusMessage ?? "Error",
+    time: nowLabel(),
+    kinds: ["raw", "errors"],
+  };
+  state.frames.push(entry);
+  renderFrameList();
+  if (state.activeTurn) {
+    state.activeTurn.log.textContent = `View response logs (${state.frames.length})`;
+  }
+}
+
 async function sendRequest() {
   $("#composerError").textContent = "";
+  if (state.files.some((file) => isHttpUrl(file.inputMediaId))) {
+    $("#composerError").textContent =
+      "Resolve each public image URL to an inputMediaId before sending.";
+    $("#requestSettings").hidden = false;
+    return;
+  }
   if (!state.manualJson) {
     const previewOk = await refreshPreview(true);
     if (!previewOk) {
-      $("#composerError").textContent = "请求参数无效，请检查开发者视图中的提示。";
+      $("#composerError").textContent = "The request is invalid. Check the message in Developer View.";
       openDeveloper("request");
       return;
     }
@@ -490,10 +845,12 @@ async function sendRequest() {
 
   const message = $("#messageInput").value.trim();
   state.frames = [];
+  state.logTab = "raw";
+  $$("[data-log-tab]").forEach((item) => item.classList.toggle("active", item.dataset.logTab === "raw"));
   renderFrameList();
   state.activeTurn = createMessageTurn(message, selectedInstruction());
   state.requestStartedAt = performance.now();
-  updateTurnStatus("", "准备请求", "正在连接本地调试服务…");
+  updateTurnStatus("", "Preparing request", "Connecting to the local debugging service…");
   setRunning(true);
   $("#messageInput").value = "";
   updateComposer();
@@ -515,15 +872,19 @@ async function sendRequest() {
       throw new Error(detail || `HTTP ${response.status}`);
     }
     if (!response.body) {
-      throw new Error("浏览器没有收到可读取的 SSE 响应流。");
+      throw new Error("The browser did not receive a readable SSE response stream.");
     }
     await consumeSSEStream(response, handleStreamMessage, controller.signal);
     if (state.running) {
-      failTurn("SSE 连接已结束，但没有收到完成事件。");
+      failTurn("The SSE connection ended without a completion event.");
     }
   } catch (error) {
     if (error.name !== "AbortError" && state.running) {
-      failTurn(`SSE 请求失败：${error.message}`);
+      recordErrorLog(error.message, {
+        stage: "browser",
+        statusMessage: "Browser request error",
+      });
+      failTurn(`SSE request failed: ${error.message}`);
     }
   } finally {
     if (state.controller === controller) state.controller = null;
@@ -573,7 +934,7 @@ async function consumeSSEStream(response, handler, signal) {
 function handleStreamMessage(data) {
   if (data.type === "status") {
     state.requestStatus = data.state;
-    const [title, description] = statusCopy[data.state] ?? ["处理中", data.state];
+    const [title, description] = statusCopy[data.state] ?? ["Processing", data.state];
     if (data.state === "authenticating") state.token = "fetching";
     if (data.state === "requesting") state.token = "valid";
     updateTurnStatus("", title, description);
@@ -583,27 +944,31 @@ function handleStreamMessage(data) {
 
   if (data.type === "event") {
     state.requestStatus = "streaming";
+    const businessType = data.businessType || data.data?.event?.type;
+    const parsedFrame = businessType || data.data?.event?.code;
+    const kinds = ["raw"];
+    if (parsedFrame) kinds.push("parsed");
+    if (businessType?.startsWith("TOOL_CALL_")) kinds.push("tools");
     state.frames.push({
       seq: data.seq,
       frame: data.data,
       raw: data.raw,
       statusCode: data.statusCode,
-      statusMessage: data.businessType || data.statusMessage || "SSE 事件",
+      statusMessage: data.businessType || data.statusMessage || "SSE event",
       time: nowLabel(),
+      kinds,
     });
     renderFrameList();
     if (state.activeTurn) {
-      state.activeTurn.log.textContent = `查看响应日志（${state.frames.length}）`;
-      const delta = data.data?.choices?.[0]?.delta;
-      if (data.businessType === "TEXT_MESSAGE_CONTENT" && delta?.content) {
-        state.activeTurn.answer.textContent += delta.content;
-      }
-      if (data.businessType === "THINKING_CONTENT" && delta?.reasoningContent) {
-        state.activeTurn.reasoningCard.hidden = false;
-        state.activeTurn.reasoningContent.textContent += delta.reasoningContent;
-      }
-      $("#conversation").scrollTop = $("#conversation").scrollHeight;
+      state.activeTurn.log.textContent = `View response logs (${state.frames.length})`;
     }
+    renderConnection();
+    return;
+  }
+
+  if (data.type === "update") {
+    state.requestStatus = "streaming";
+    applyTurnSummary(data.summary);
     renderConnection();
     return;
   }
@@ -614,31 +979,42 @@ function handleStreamMessage(data) {
   }
 
   if (data.type === "error") {
-    failTurn(data.message);
+    if (data.stage === "authentication") state.token = "invalid";
+    recordErrorLog(data.message, {
+      stage: data.stage,
+      summary: data.summary,
+      diagnostics: data.diagnostics,
+      statusCode: data.diagnostics?.httpStatus,
+      statusMessage: data.diagnostics?.httpStatus
+        ? "Upstream HTTP error"
+        : "Error",
+    });
+    failTurn(data.message, data.summary);
   }
 }
 
 function finishTurn(data) {
   if (!state.activeTurn) return;
-  const elapsed = ((performance.now() - state.requestStartedAt) / 1000).toFixed(1);
+  const summary = data.summary || data.metadata || {};
+  applyTurnSummary(summary);
   state.activeTurn.banner.hidden = true;
   state.activeTurn.answer.classList.remove("typing-caret");
-  state.activeTurn.answer.textContent = data.answer || state.activeTurn.answer.textContent;
-  if (data.reasoning) {
-    state.activeTurn.reasoningCard.hidden = false;
-    state.activeTurn.reasoningContent.textContent = data.reasoning;
-  }
   state.activeTurn.toolbar.hidden = false;
-  state.activeTurn.completion.textContent = `已完成 · ${elapsed}s · ${state.frames.length} 个事件`;
+  const elapsed = formatDuration(
+    summary.timing?.totalMs ?? performance.now() - state.requestStartedAt,
+  );
+  state.activeTurn.completion.textContent =
+    `Completed · ${elapsed} · ${summary.eventCount ?? state.frames.length} event(s)`;
   state.requestStatus = "completed";
   setRunning(false);
   state.activeTurn = null;
   regenerateRequestOnly();
 }
 
-function failTurn(message) {
+function failTurn(message, summary = null) {
   if (!state.activeTurn) return;
-  updateTurnStatus("error", "请求失败", message);
+  applyTurnSummary(summary);
+  updateTurnStatus("error", "Request failed", message);
   state.activeTurn.answer.classList.remove("typing-caret");
   state.activeTurn.toolbar.hidden = false;
   state.requestStatus = "error";
@@ -649,7 +1025,7 @@ function failTurn(message) {
 function stopRequest() {
   state.controller?.abort();
   if (state.activeTurn) {
-    updateTurnStatus("stopped", "请求已停止", "已保留当前收到的回答和原始 SSE 事件。");
+    updateTurnStatus("stopped", "Request stopped", "The partial answer and received SSE events have been preserved.");
     state.activeTurn.answer.classList.remove("typing-caret");
     state.activeTurn.toolbar.hidden = false;
   }
@@ -659,8 +1035,8 @@ function stopRequest() {
 }
 
 function regenerateRequestOnly() {
-  state.reqId = makeId("req_");
-  $("#reqIdInput").value = state.reqId;
+  state.traceId = makeUuid();
+  $("#traceIdInput").value = state.traceId;
   updateIdentity();
   state.manualJson = false;
   schedulePreview();
@@ -668,7 +1044,8 @@ function regenerateRequestOnly() {
 
 function togglePopover(popover) {
   const shouldOpen = popover.hidden;
-  $$(".popover").forEach((item) => (item.hidden = true));
+  closePopovers();
+  if (shouldOpen) closeDeveloper();
   popover.hidden = !shouldOpen;
 }
 
@@ -704,7 +1081,7 @@ function bindEvents() {
     updateModeSummary();
     schedulePreview();
   });
-  $("#deepThinking").addEventListener("change", () => {
+  $("#thinkingSelect").addEventListener("change", () => {
     updateModeSummary();
     schedulePreview();
   });
@@ -712,7 +1089,11 @@ function bindEvents() {
     updateIdentity();
     schedulePreview();
   });
-  $("#reqIdInput").addEventListener("input", () => {
+  $("#chatIdInput").addEventListener("input", () => {
+    updateIdentity();
+    schedulePreview();
+  });
+  $("#traceIdInput").addEventListener("input", () => {
     updateIdentity();
     schedulePreview();
   });
@@ -723,6 +1104,18 @@ function bindEvents() {
   $("#regenerateIdsBtn").addEventListener("click", regenerateIds);
   $("#identityRegenerateBtn").addEventListener("click", regenerateIds);
   $("#addFileBtn").addEventListener("click", addFile);
+  [
+    "#deviceTypeSelect",
+    "#langSelect",
+    "#interactionModeInput",
+    "#interactionStyleInput",
+    "#historyInput",
+    "#backgroundInput",
+    "#dialStatusInput",
+    "#extParamsInput",
+  ].forEach((selector) => {
+    $(selector).addEventListener("input", schedulePreview);
+  });
 
   $$("#quickPrompts button").forEach((button) => {
     button.addEventListener("click", () => {
@@ -753,7 +1146,7 @@ function bindEvents() {
   });
   $("#copyJsonBtn").addEventListener("click", async () => {
     await navigator.clipboard.writeText($("#jsonEditor").value);
-    showToast("请求 JSON 已复制");
+    showToast("Request JSON copied");
   });
   $("#restoreJsonBtn").addEventListener("click", () => {
     state.manualJson = false;
@@ -762,6 +1155,28 @@ function bindEvents() {
   $("#clearFramesBtn").addEventListener("click", () => {
     state.frames = [];
     renderFrameList();
+  });
+  $("#historyEnabledToggle").addEventListener("change", () => {
+    state.historyEnabled = $("#historyEnabledToggle").checked;
+    schedulePreview();
+  });
+  $("#historyToggleBtn").addEventListener("click", () => {
+    $("#historyEnabledToggle").checked = !$("#historyEnabledToggle").checked;
+    state.historyEnabled = $("#historyEnabledToggle").checked;
+    schedulePreview();
+  });
+  $("#viewHistoryBtn").addEventListener("click", () => {
+    const value = $("#historyInput").value || "[]";
+    showToast(`Current history value: ${value}`);
+  });
+  $("#editHistoryBtn").addEventListener("click", () => {
+    $("#historyInput").focus();
+    showToast("Edit history directly in the history text area");
+  });
+  $$("[data-log-tab]").forEach((button) => {
+    button.addEventListener("click", () => {
+      setLogTab(button.dataset.logTab);
+    });
   });
 
   $("#connectionStatusBtn").addEventListener("click", () =>
@@ -783,11 +1198,11 @@ function bindEvents() {
       });
       state.token = result.ok ? "valid" : "invalid";
       renderConnection();
-      showToast(result.ok ? "Token 已刷新" : result.error);
+      showToast(result.ok ? "Token refreshed" : result.error);
     } catch (error) {
       state.token = "invalid";
       renderConnection();
-      showToast(`Token 获取失败：${error.message}`);
+      showToast(`Failed to obtain Token: ${error.message}`);
     }
   });
   $("#configureApiBtn").addEventListener("click", async () => {
@@ -797,13 +1212,21 @@ function bindEvents() {
     const appId = $("#apiAppIdInput").value.trim();
     const secret = $("#apiSecretInput").value;
     errorBox.textContent = "";
-    if (!baseUrl || !appId || !secret) {
-      errorBox.textContent = "请完整填写 API 域名、appId 和 secret。";
+    if (!baseUrl || !appId) {
+      errorBox.textContent = "Enter the API Base URL and appId.";
+      return;
+    }
+    if (!secret && !state.secretConfigured) {
+      errorBox.textContent = "The secret is required when saving credentials for the first time.";
+      return;
+    }
+    if (!secret && state.savedAppId && appId !== state.savedAppId) {
+      errorBox.textContent = "A matching secret is required when changing the appId.";
       return;
     }
 
     button.disabled = true;
-    button.textContent = "正在 POST 获取 Token…";
+    button.textContent = "Obtaining Token…";
     state.token = "fetching";
     renderConnection();
     try {
@@ -821,7 +1244,7 @@ function bindEvents() {
         errorBox.textContent = result.error;
       } else {
         $("#apiSecretInput").value = "";
-        showToast("配置已保存，Token 获取成功");
+        showToast("Configuration saved to the local .env file and Token obtained");
         await loadConfigStatus();
         state.manualJson = false;
         await refreshPreview(true);
@@ -833,21 +1256,23 @@ function bindEvents() {
       });
     } catch (error) {
       state.token = "invalid";
-      errorBox.textContent = `配置失败：${error.message}`;
+      errorBox.textContent = `Configuration failed: ${error.message}`;
       renderConnection();
     } finally {
       button.disabled = false;
-      button.textContent = "保存并自动获取 Token";
+      button.textContent = "Save and Obtain Token";
     }
   });
 }
 
 async function init() {
   $("#uidInput").value = state.uid;
-  $("#reqIdInput").value = state.reqId;
+  $("#chatIdInput").value = state.chatId;
+  $("#traceIdInput").value = state.traceId;
   updateIdentity();
   updateModeSummary();
   updateComposer();
+  state.historyEnabled = $("#historyEnabledToggle").checked;
   renderFrameList();
   bindEvents();
   await Promise.all([loadConfigStatus(), refreshPreview(true)]);

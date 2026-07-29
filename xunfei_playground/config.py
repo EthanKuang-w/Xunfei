@@ -2,8 +2,12 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from pathlib import Path
 
-from dotenv import load_dotenv
+from dotenv import load_dotenv, set_key
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+ENV_PATH = PROJECT_ROOT / ".env"
 
 
 @dataclass(frozen=True)
@@ -14,7 +18,6 @@ class Settings:
     http_timeout: float
     sse_timeout: float
     auth_scheme: str
-    ws_timeout: float
     host: str
     port: int
 
@@ -23,18 +26,12 @@ class Settings:
         return f"{self.base_url}/api/chatDr-agent/v3/oauth/getAccessToken"
 
     @property
-    def websocket_base_url(self) -> str:
-        if self.base_url.startswith("https://"):
-            origin = "wss://" + self.base_url.removeprefix("https://")
-        elif self.base_url.startswith("http://"):
-            origin = "ws://" + self.base_url.removeprefix("http://")
-        else:
-            origin = self.base_url
-        return f"{origin}/api/chatDr-agent-socket/v3/chat"
-
-    @property
     def sse_chat_url(self) -> str:
         return f"{self.base_url}/api/chatDr-agent/v1/sse/dial/general"
+
+    @property
+    def file_ocr_url(self) -> str:
+        return f"{self.base_url}/api/chatDr-agent/v4/fileOcrByUrl"
 
     def authorization_value(self, access_token: str) -> str:
         scheme = self.auth_scheme.strip()
@@ -52,7 +49,7 @@ class Settings:
 
 
 def load_settings() -> Settings:
-    load_dotenv(override=True)
+    load_dotenv(ENV_PATH, override=True)
     base_url = os.getenv("XUNFEI_BASE_URL", "").strip().rstrip("/")
     return Settings(
         base_url=base_url,
@@ -61,7 +58,40 @@ def load_settings() -> Settings:
         http_timeout=float(os.getenv("XUNFEI_HTTP_TIMEOUT", "20")),
         sse_timeout=float(os.getenv("XUNFEI_SSE_TIMEOUT", "300")),
         auth_scheme=os.getenv("XUNFEI_AUTH_SCHEME", "Bearer").strip(),
-        ws_timeout=float(os.getenv("XUNFEI_WS_TIMEOUT", "120")),
         host=os.getenv("PLAYGROUND_HOST", "127.0.0.1"),
         port=int(os.getenv("PLAYGROUND_PORT", "7860")),
+    )
+
+
+def save_api_settings(
+    base_url: str,
+    app_id: str,
+    secret: str,
+    *,
+    env_path: Path | None = None,
+) -> Path:
+    target = env_path or ENV_PATH
+    target.parent.mkdir(parents=True, exist_ok=True)
+    set_key(str(target), "XUNFEI_BASE_URL", base_url, quote_mode="always")
+    set_key(str(target), "XUNFEI_APP_ID", app_id, quote_mode="always")
+    set_key(str(target), "XUNFEI_SECRET", secret, quote_mode="always")
+    return target
+
+
+def has_persistent_api_settings(*, env_path: Path | None = None) -> bool:
+    target = env_path or ENV_PATH
+    if not target.is_file():
+        return False
+    values: dict[str, str] = {}
+    for line in target.read_text(encoding="utf-8").splitlines():
+        key, separator, value = line.partition("=")
+        if separator and key in {
+            "XUNFEI_BASE_URL",
+            "XUNFEI_APP_ID",
+            "XUNFEI_SECRET",
+        }:
+            values[key] = value.strip().strip("'\"")
+    return all(
+        values.get(key)
+        for key in ("XUNFEI_BASE_URL", "XUNFEI_APP_ID", "XUNFEI_SECRET")
     )

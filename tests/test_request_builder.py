@@ -1,110 +1,187 @@
 import unittest
+import uuid
 
 from xunfei_playground.errors import PlaygroundError
-from xunfei_playground.request_builder import build_request
+from xunfei_playground.request_builder import (
+    build_v35_request,
+    validate_v35_request,
+)
 
 
 BASE = {
     "app_id": "app-123",
-    "instruction_label": "症状自查（zzzc）",
-    "message": "我最近头疼两天，还有点恶心",
+    "content": "我最近头疼两天，还有点恶心",
     "uid": "user-123456",
-    "req_id": "req-123456",
-    "deep_thinking": True,
+    "chat_id": "chat-123456",
+    "trace_id": "trace-123456",
+    "input_scene": "zzzc",
+    "thinking": "enabled",
 }
 
 
 class RequestBuilderTests(unittest.TestCase):
-    def test_builds_symptom_request(self):
-        request = build_request(**BASE)
+    def test_builds_v35_symptom_request(self):
+        request = build_v35_request(**BASE)
+
         self.assertEqual(
-            request["header"],
+            request,
             {
                 "appId": "app-123",
                 "uid": "user-123456",
-                "reqId": "req-123456",
+                "chatId": "chat-123456",
+                "traceId": "trace-123456",
+                "deviceType": "ios",
+                "stream": True,
+                "parameters": {
+                    "inputScene": "zzzc",
+                    "interactionMode": "text",
+                    "interactionStyle": "health_coach",
+                    "lang": "zh",
+                    "thinking": "enabled",
+                    "userInput": {
+                        "content": "我最近头疼两天，还有点恶心",
+                    },
+                },
             },
         )
-        self.assertEqual(
-            request["parameter"], {"domain": "x1", "instructCode": "zzzc"}
-        )
-        self.assertTrue(
-            request["payload"]["message"]["text"].startswith("我最近头疼")
+
+    def test_generates_uuid_ids_when_missing(self):
+        request = build_v35_request(
+            app_id="app-123",
+            content="你好",
         )
 
-    def test_omits_empty_optional_objects(self):
-        request = build_request(
-            **{
-                **BASE,
-                "instruction_label": "普通对话（不传指令）",
-                "uid": "",
-                "deep_thinking": False,
-            }
-        )
-        self.assertNotIn("uid", request["header"])
-        self.assertNotIn("parameter", request)
+        uuid.UUID(request["chatId"])
+        uuid.UUID(request["traceId"])
 
     def test_rejects_empty_message_and_files(self):
-        with self.assertRaisesRegex(PlaygroundError, "不能同时为空"):
-            build_request(**{**BASE, "message": ""})
+        with self.assertRaisesRegex(
+            PlaygroundError,
+            "message and file list cannot both be empty",
+        ):
+            build_v35_request(**{**BASE, "content": ""})
 
-    def test_pf_requires_one_image(self):
-        with self.assertRaisesRegex(PlaygroundError, "必须且只能"):
-            build_request(
-                **{
-                    **BASE,
-                    "instruction_label": "拍皮肤（pf）",
-                    "file_urls": "",
-                }
-            )
-
-    def test_pf_forces_image_type(self):
-        request = build_request(
-            **{
-                **BASE,
-                "instruction_label": "拍皮肤（pf）",
-                "message": "",
-                "file_urls": "https://example.com/skin.jpg",
-            }
-        )
-        self.assertEqual(
-            request["payload"]["message"]["file"],
-            [{"fileUrl": "https://example.com/skin.jpg", "fileType": "image"}],
+    def test_allows_empty_draft_explicitly(self):
+        request = build_v35_request(
+            **{**BASE, "content": "", "allow_incomplete": True}
         )
 
-    def test_supports_per_file_types_from_frontend(self):
-        request = build_request(
+        self.assertEqual(request["parameters"]["userInput"], {"content": ""})
+
+    def test_builds_documented_file_fields(self):
+        request = build_v35_request(
             **{
                 **BASE,
+                "content": "",
                 "files": [
-                    {"url": "https://example.com/report.pdf", "type": "pdf"},
-                    {"url": "https://example.com/photo.jpg", "type": "image"},
+                    {
+                        "input_media_id": "media-pdf-1",
+                        "type": "pdf",
+                        "file_source": "history",
+                    },
+                    {
+                        "inputMediaId": "https://example.com/voice.mp3",
+                        "type": "voice",
+                        "fileSource": "current",
+                    },
                 ],
             }
         )
+
         self.assertEqual(
-            request["payload"]["message"]["file"],
+            request["parameters"]["userInput"]["files"],
             [
                 {
-                    "fileUrl": "https://example.com/report.pdf",
-                    "fileType": "pdf",
+                    "inputMediaId": "media-pdf-1",
+                    "type": "pdf",
+                    "fileSource": "history",
                 },
                 {
-                    "fileUrl": "https://example.com/photo.jpg",
-                    "fileType": "image",
+                    "inputMediaId": "https://example.com/voice.mp3",
+                    "type": "voice",
+                    "fileSource": "current",
                 },
             ],
         )
 
-    def test_incomplete_preview_is_allowed_explicitly(self):
-        request = build_request(
+    def test_preserves_empty_history_and_background_arrays(self):
+        request = build_v35_request(
             **{
                 **BASE,
-                "message": "",
-                "allow_incomplete": True,
+                "history": [],
+                "background": [],
             }
         )
-        self.assertEqual(request["payload"]["message"], {})
+
+        self.assertEqual(request["history"], [])
+        self.assertEqual(request["background"], [])
+
+    def test_builds_history_background_and_dial_status(self):
+        request = build_v35_request(
+            **{
+                **BASE,
+                "input_scene": "continueDial",
+                "history": [
+                    {
+                        "role": "user",
+                        "contentType": "text",
+                        "content": "你好",
+                    }
+                ],
+                "background": [
+                    {
+                        "type": "address",
+                        "data": "eyJwcm92aW5jZSI6IuS6keWNl-ecciJ9",
+                    }
+                ],
+                "dial_status": {
+                    "skip": ["consultConfirm"],
+                    "exec": ["sceneCard", "continueDial"],
+                },
+                "ext_params": {"grayStrategy": ["memory_2026_4_9"]},
+            }
+        )
+
+        self.assertEqual(request["history"][0]["role"], "user")
+        self.assertEqual(request["background"][0]["type"], "address")
+        self.assertEqual(
+            request["parameters"]["dialStatus"]["exec"],
+            ["sceneCard", "continueDial"],
+        )
+        self.assertEqual(
+            request["extParams"]["grayStrategy"],
+            ["memory_2026_4_9"],
+        )
+
+    def test_rejects_invalid_enums_and_history(self):
+        with self.assertRaisesRegex(PlaygroundError, "deviceType"):
+            build_v35_request(**{**BASE, "device_type": "desktop"})
+        with self.assertRaisesRegex(PlaygroundError, "history\\[0\\].role"):
+            build_v35_request(
+                **{
+                    **BASE,
+                    "history": [{"role": "system", "content": "test"}],
+                }
+            )
+
+    def test_validates_manual_v35_request_without_dropping_extensions(self):
+        request = build_v35_request(**BASE)
+        request["vendorExtension"] = {"enabled": True}
+
+        validated = validate_v35_request(request)
+
+        self.assertIs(validated, request)
+        self.assertEqual(validated["vendorExtension"], {"enabled": True})
+
+    def test_manual_request_requires_stream_true(self):
+        request = build_v35_request(**BASE)
+        request["stream"] = False
+
+        with self.assertRaisesRegex(
+            PlaygroundError,
+            "stream must be true",
+        ):
+            validate_v35_request(request)
 
 
 if __name__ == "__main__":

@@ -1,12 +1,15 @@
 import asyncio
-import json
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
-from urllib.parse import parse_qs, urlparse
 
 from xunfei_playground.auth import TokenProvider
-from xunfei_playground.config import Settings
-from xunfei_playground.websocket_client import stream_frames
+from xunfei_playground.config import (
+    Settings,
+    has_persistent_api_settings,
+    save_api_settings,
+)
 
 
 def settings() -> Settings:
@@ -15,7 +18,8 @@ def settings() -> Settings:
         app_id="app-123",
         secret="secret-456",
         http_timeout=20,
-        ws_timeout=120,
+        sse_timeout=300,
+        auth_scheme="Bearer",
         host="127.0.0.1",
         port=7860,
     )
@@ -48,42 +52,6 @@ class FakeHttpClient:
         return FakeResponse()
 
 
-class FakeWebSocket:
-    def __init__(self):
-        self.sent = []
-
-    async def send(self, value):
-        self.sent.append(value)
-
-    async def recv(self):
-        return json.dumps(
-            {
-                "header": {"code": 1, "message": "正常消息返回"},
-                "data": {
-                    "answers": [
-                        {
-                            "seq": 0,
-                            "status": 2,
-                            "text": "完成",
-                        }
-                    ]
-                },
-            },
-            ensure_ascii=False,
-        )
-
-
-class FakeWebSocketContext:
-    def __init__(self, websocket):
-        self.websocket = websocket
-
-    async def __aenter__(self):
-        return self.websocket
-
-    async def __aexit__(self, *_args):
-        return None
-
-
 class AuthFlowTests(unittest.TestCase):
     def test_token_provider_posts_app_id_and_secret_then_caches_token(self):
         provider = TokenProvider()
@@ -108,42 +76,22 @@ class AuthFlowTests(unittest.TestCase):
             {"appId": "app-123", "secret": "secret-456"},
         )
 
-    def test_websocket_automatically_uses_token_in_authorization_query(self):
-        fake_socket = FakeWebSocket()
+    def test_saves_api_credentials_to_gitignored_env_format(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env_path = Path(directory) / ".env"
+            saved_path = save_api_settings(
+                "https://api.example.com",
+                "app-123",
+                "secret-456",
+                env_path=env_path,
+            )
 
-        async def collect():
-            return [
-                frame
-                async for frame in stream_frames(
-                    settings(),
-                    "token value/+",
-                    {
-                        "header": {
-                            "appId": "app-123",
-                            "reqId": "request123456",
-                        },
-                        "payload": {"message": {"text": "测试"}},
-                    },
-                )
-            ]
-
-        with patch(
-            "xunfei_playground.websocket_client.websockets.connect",
-            return_value=FakeWebSocketContext(fake_socket),
-        ) as connect:
-            frames = asyncio.run(collect())
-
-        websocket_url = connect.call_args.args[0]
-        self.assertEqual(
-            urlparse(websocket_url).path,
-            "/api/chatDr-agent-socket/v3/chat",
-        )
-        self.assertEqual(
-            parse_qs(urlparse(websocket_url).query)["Authorization"],
-            ["token value/+"],
-        )
-        self.assertEqual(len(fake_socket.sent), 1)
-        self.assertEqual(frames[0]["data"]["answers"][0]["status"], 2)
+            self.assertEqual(saved_path, env_path)
+            self.assertTrue(has_persistent_api_settings(env_path=env_path))
+            content = env_path.read_text(encoding="utf-8")
+            self.assertIn("XUNFEI_BASE_URL='https://api.example.com'", content)
+            self.assertIn("XUNFEI_APP_ID='app-123'", content)
+            self.assertIn("XUNFEI_SECRET='secret-456'", content)
 
 
 if __name__ == "__main__":

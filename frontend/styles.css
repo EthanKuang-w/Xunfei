@@ -390,6 +390,102 @@ svg {
   white-space: pre-wrap;
 }
 
+.tool-panel {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  margin-bottom: 16px;
+  overflow: hidden;
+}
+
+.tool-heading {
+  background: var(--surface-muted);
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 650;
+  padding: 9px 12px;
+}
+
+.tool-list {
+  display: grid;
+}
+
+.tool-call {
+  padding: 11px 12px;
+}
+
+.tool-call + .tool-call {
+  border-top: 1px solid var(--line);
+}
+
+.tool-call-header,
+.tool-call-details {
+  align-items: center;
+  display: flex;
+  justify-content: space-between;
+}
+
+.tool-call-header strong {
+  font-size: 12px;
+}
+
+.tool-call-header span {
+  color: var(--warning);
+  font-size: 10px;
+}
+
+.tool-call.completed .tool-call-header span {
+  color: var(--success);
+}
+
+.tool-call-details {
+  color: var(--faint);
+  font-size: 10px;
+  justify-content: flex-start;
+  gap: 10px;
+  margin-top: 5px;
+}
+
+.tool-call-details code {
+  color: var(--accent);
+  font-size: inherit;
+}
+
+.tool-call pre {
+  background: var(--code);
+  border-radius: var(--radius-sm);
+  color: var(--code-ink);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 10px;
+  line-height: 1.55;
+  margin: 9px 0 0;
+  max-height: 200px;
+  overflow: auto;
+  padding: 9px;
+  white-space: pre-wrap;
+}
+
+.response-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.response-meta span {
+  background: var(--surface-muted);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 9px;
+  max-width: 100%;
+  overflow: hidden;
+  padding: 4px 7px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .typing-caret::after {
   animation: blink 0.8s step-end infinite;
   background: var(--accent);
@@ -650,6 +746,7 @@ svg {
 
 .field input,
 .field select,
+.field textarea,
 .file-row input,
 .file-row select {
   background: var(--surface-strong);
@@ -662,6 +759,7 @@ svg {
 
 .field input:focus,
 .field select:focus,
+.field textarea:focus,
 .file-row input:focus,
 .file-row select:focus {
   border-color: var(--accent);
@@ -796,7 +894,7 @@ svg {
 .file-row {
   display: grid;
   gap: 8px;
-  grid-template-columns: minmax(0, 1fr) 110px 30px;
+  grid-template-columns: minmax(0, 1fr) 90px 90px auto 30px;
 }
 
 .file-row button {
@@ -807,6 +905,69 @@ svg {
 
 .file-row button:hover {
   color: var(--danger);
+}
+
+.file-row .resolve-file-button {
+  width: auto;
+  min-width: 104px;
+  padding: 0 12px;
+  color: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  white-space: nowrap;
+}
+
+.file-status {
+  grid-column: 1 / -1;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.file-status.error {
+  color: var(--danger);
+}
+
+.file-help {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.advanced-settings {
+  border-top: 1px solid var(--line);
+  margin-top: 16px;
+  padding-top: 14px;
+}
+
+.advanced-settings summary {
+  color: var(--ink);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.advanced-grid {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: 1fr 1fr;
+  margin-top: 12px;
+}
+
+.advanced-grid textarea {
+  font-family: "SFMono-Regular", Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.5;
+  min-height: 108px;
+  resize: vertical;
+}
+
+.advanced-hint {
+  color: var(--muted);
+  display: block;
+  font-size: 10px;
+  line-height: 1.6;
+  margin-top: 10px;
 }
 
 .developer-panel {
@@ -824,6 +985,10 @@ svg {
 
 .app-shell.developer-open .developer-panel {
   display: block;
+}
+
+.app-shell.developer-open .popover {
+  display: none !important;
 }
 
 .panel-header {
@@ -899,6 +1064,28 @@ svg {
   border-radius: 5px;
   color: var(--muted);
   padding: 5px 7px;
+}
+
+.response-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.response-tabs button {
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 11px;
+  padding: 5px 9px;
+}
+
+.response-tabs button.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .panel-actions button:hover,
@@ -1229,6 +1416,10 @@ svg {
   }
 
   .file-row {
-    grid-template-columns: minmax(0, 1fr) 90px 28px;
+    grid-template-columns: minmax(0, 1fr) 76px 76px 28px;
+  }
+
+  .advanced-grid {
+    grid-template-columns: 1fr;
   }
 }

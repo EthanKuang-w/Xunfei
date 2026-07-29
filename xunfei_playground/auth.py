@@ -27,7 +27,10 @@ class TokenProvider:
             return self._cache.value
         missing = settings.missing_api_fields()
         if missing:
-            raise PlaygroundError("请先在 .env 配置：" + "、".join(missing))
+            raise PlaygroundError(
+                "Configure the following values in .env first: "
+                + ", ".join(missing)
+            )
         try:
             async with httpx.AsyncClient(timeout=settings.http_timeout) as client:
                 response = await client.post(
@@ -38,16 +41,18 @@ class TokenProvider:
                 response.raise_for_status()
                 body = response.json()
         except (httpx.HTTPError, ValueError) as exc:
-            raise PlaygroundError(f"获取 accessToken 失败：{exc}") from exc
+            raise PlaygroundError(f"Failed to obtain the accessToken: {exc}") from exc
 
         if body.get("code") != 1:
             raise PlaygroundError(
-                f"获取 accessToken 失败：{body.get('msg') or body}"
+                f"Failed to obtain the accessToken: {body.get('msg') or body}"
             )
         data = body.get("data") if isinstance(body.get("data"), dict) else {}
         token = data.get("accessToken")
         if not token:
-            raise PlaygroundError("鉴权响应中没有 data.accessToken。")
+            raise PlaygroundError(
+                "The authentication response does not contain data.accessToken."
+            )
         expires_in = max(int(data.get("expiresIn", 7200)), 1)
         self._cache = CachedToken(
             value=str(token),

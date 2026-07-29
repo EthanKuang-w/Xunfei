@@ -12,6 +12,15 @@ from .config import Settings
 from .errors import PlaygroundError
 
 EVENT_SEPARATOR = re.compile(r"\r?\n\r?\n")
+DIAGNOSTIC_RESPONSE_HEADERS = {
+    "content-type",
+    "content-length",
+    "date",
+    "server",
+    "x-request-id",
+    "x-trace-id",
+    "trace-id",
+}
 
 
 @dataclass(frozen=True)
@@ -113,9 +122,63 @@ async def stream_sse_events(
                         response.encoding or "utf-8",
                         errors="replace",
                     )
-                    detail = body[:1000] or response.reason_phrase
+                    body_excerpt = body[:4000]
+                    detail = body_excerpt.strip() or "the response body is empty"
+                    response_headers = {
+                        key: value
+                        for key, value in response.headers.items()
+                        if key.lower() in DIAGNOSTIC_RESPONSE_HEADERS
+                    }
                     raise PlaygroundError(
-                        f"晓医 SSE 请求失败：HTTP {response.status_code}，{detail}"
+                        f"Xiaoyi SSE request failed: HTTP {response.status_code}, {detail}",
+                        diagnostics={
+                            "method": "POST",
+                            "url": settings.sse_chat_url,
+                            "httpStatus": response.status_code,
+                            "reason": response.reason_phrase,
+                            "responseHeaders": response_headers,
+                            "responseBody": body_excerpt,
+                            "responseBodyEmpty": not bool(body),
+                        },
+                    )
+
+                content_type = response.headers.get("content-type", "")
+                if "text/event-stream" not in content_type.lower():
+                    body = (await response.aread()).decode(
+                        response.encoding or "utf-8",
+                        errors="replace",
+                    )
+                    body_excerpt = body[:4000]
+                    detail = body_excerpt.strip() or "the response body is empty"
+                    try:
+                        payload = json.loads(body)
+                    except json.JSONDecodeError:
+                        payload = None
+                    if isinstance(payload, dict):
+                        business_code = payload.get("code")
+                        business_message = payload.get("msg") or payload.get("message")
+                        if business_code is not None:
+                            detail = f"business code {business_code}"
+                            if business_message:
+                                detail += f", {business_message}"
+                    response_headers = {
+                        key: value
+                        for key, value in response.headers.items()
+                        if key.lower() in DIAGNOSTIC_RESPONSE_HEADERS
+                    }
+                    raise PlaygroundError(
+                        f"Xiaoyi did not return an SSE stream: "
+                        f"HTTP {response.status_code}, {detail}",
+                        diagnostics={
+                            "method": "POST",
+                            "url": settings.sse_chat_url,
+                            "httpStatus": response.status_code,
+                            "reason": response.reason_phrase,
+                            "responseHeaders": response_headers,
+                            "responseBody": body_excerpt,
+                            "responseBodyEmpty": not bool(body),
+                            "businessResponse": payload,
+                        },
                     )
 
                 async for chunk in response.aiter_text():
@@ -128,7 +191,8 @@ async def stream_sse_events(
         raise
     except httpx.TimeoutException as exc:
         raise PlaygroundError(
-            f"晓医 SSE 响应等待超过 {settings.sse_timeout:g} 秒。"
+            f"Timed out after waiting {settings.sse_timeout:g} seconds "
+            "for the Xiaoyi SSE response."
         ) from exc
     except httpx.HTTPError as exc:
-        raise PlaygroundError(f"晓医 SSE 连接失败：{exc}") from exc
+        raise PlaygroundError(f"Xiaoyi SSE connection failed: {exc}") from exc

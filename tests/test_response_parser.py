@@ -1,51 +1,117 @@
 import unittest
 
-from xunfei_playground.response_parser import StreamState
+from xunfei_playground.response_parser import V35StreamState
 
 
-class ResponseParserTests(unittest.TestCase):
-    def test_consumes_processing_and_final_frames(self):
-        state = StreamState()
+class V35ResponseParserTests(unittest.TestCase):
+    def test_collects_lifecycle_output_ids_and_timing(self):
+        state = V35StreamState(
+            started_at=100.0,
+            chat_id="request-chat",
+            trace_id="request-trace",
+        )
         state.consume(
             {
-                "header": {"code": 3002, "message": "AI处理中"},
-                "questionId": "question-1",
-                "userId": "user-1",
-            }
+                "event": {"type": "RUN_STARTED", "code": 0},
+                "chatId": "response-chat",
+            },
+            received_at=100.1,
         )
-        self.assertFalse(state.completed)
-        self.assertEqual(state.question_id, "question-1")
-
         state.consume(
             {
-                "header": {"code": 1, "message": "正常消息返回"},
-                "data": {
-                    "answers": [
-                        {
-                            "seq": 2,
-                            "status": 2,
-                            "originalText": "恶心。",
-                            "text": "头疼，并且伴有恶心。",
-                            "reasoningText": "需要进一步询问危险信号。",
-                        }
-                    ]
-                },
-            }
+                "event": {"type": "THINKING_CONTENT"},
+                "choices": [{"delta": {"reasoningContent": "先分析。"}}],
+            },
+            received_at=100.5,
         )
-        self.assertTrue(state.completed)
-        self.assertEqual(state.answer, "头疼，并且伴有恶心。")
-        self.assertEqual(state.reasoning, "需要进一步询问危险信号。")
-        self.assertEqual(len(state.frames), 2)
+        state.consume(
+            {
+                "event": {"type": "TEXT_MESSAGE_CONTENT"},
+                "choices": [
+                    {
+                        "delta": {"content": "这是回答。"},
+                        "finishReason": "stop",
+                    }
+                ],
+            },
+            received_at=101.0,
+        )
+        state.consume(
+            {"event": {"type": "RUN_FINISHED"}},
+            received_at=102.0,
+        )
 
-    def test_falls_back_to_incremental_text(self):
-        state = StreamState()
+        snapshot = state.snapshot(now=102.0)
+        self.assertEqual(snapshot["answer"], "这是回答。")
+        self.assertEqual(snapshot["reasoning"], "先分析。")
+        self.assertEqual(snapshot["chatId"], "response-chat")
+        self.assertEqual(snapshot["traceId"], "request-trace")
+        self.assertEqual(snapshot["finishReason"], "stop")
+        self.assertEqual(snapshot["currentEvent"], "RUN_FINISHED")
+        self.assertEqual(snapshot["eventCount"], 4)
+        self.assertEqual(snapshot["timing"]["firstOutputMs"], 500)
+        self.assertEqual(snapshot["timing"]["totalMs"], 2000)
+        self.assertTrue(snapshot["completed"])
+
+    def test_tracks_tool_call_arguments_result_and_elapsed_time(self):
+        state = V35StreamState(started_at=10.0)
         state.consume(
-            {"header": {"code": 1}, "data": {"answers": [{"originalText": "第一"}]}}
+            {
+                "event": {"type": "TOOL_CALL_START"},
+                "tools": [{"toolName": "search", "toolCode": "medical_search"}],
+            },
+            received_at=10.5,
         )
         state.consume(
-            {"header": {"code": 1}, "data": {"answers": [{"originalText": "第二"}]}}
+            {
+                "event": {"type": "TOOL_CALL_ARGS"},
+                "tools": [
+                    {
+                        "toolName": "search",
+                        "toolCode": "medical_search",
+                        "args": {"query": "头疼"},
+                    }
+                ],
+            },
+            received_at=10.7,
         )
-        self.assertEqual(state.answer, "第一第二")
+        state.consume(
+            {
+                "event": {"type": "TOOL_CALL_RESULT"},
+                "tools": [
+                    {
+                        "toolName": "search",
+                        "response": {"hits": 2},
+                    }
+                ],
+            },
+            received_at=11.0,
+        )
+
+        tool = state.snapshot(now=11.0)["tools"][0]
+        self.assertEqual(tool["toolName"], "search")
+        self.assertEqual(tool["args"], {"query": "头疼"})
+        self.assertEqual(tool["response"], {"hits": 2})
+        self.assertEqual(tool["status"], "completed")
+        self.assertEqual(tool["elapsedMs"], 500)
+
+    def test_records_run_error_detail_typo_from_document(self):
+        state = V35StreamState(started_at=1.0)
+        state.consume(
+            {
+                "event": {
+                    "type": "RUN_ERROR",
+                    "code": 500,
+                    "detal": "模型服务异常",
+                }
+            },
+            received_at=1.2,
+        )
+
+        snapshot = state.snapshot(now=1.2)
+        self.assertEqual(snapshot["error"], "模型服务异常")
+        self.assertFalse(snapshot["completed"])
+        self.assertEqual(snapshot["timing"]["totalMs"], 200)
 
 
 if __name__ == "__main__":
