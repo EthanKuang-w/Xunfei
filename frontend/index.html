@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <title>讯飞晓医 API Playground</title>
+    <link rel="stylesheet" href="/static/styles.css" />
+    <script src="/static/app.js" defer></script>
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <a class="brand" href="/" aria-label="讯飞晓医 API Playground 首页">
+          <span class="brand-mark" aria-hidden="true">医</span>
+          <span class="brand-name">讯飞晓医</span>
+          <span class="brand-product">API Playground</span>
+        </a>
+
+        <nav class="topbar-actions" aria-label="工具栏">
+          <button class="status-pill" id="connectionStatusBtn" type="button">
+            <span class="status-dot" id="connectionDot"></span>
+            <span id="connectionLabel">正在检查配置</span>
+          </button>
+          <button class="outline-button" id="developerToggle" type="button">
+            <svg aria-hidden="true" viewBox="0 0 24 24">
+              <path d="m8 9-3 3 3 3m8-6 3 3-3 3m-2-9-4 12" />
+            </svg>
+            开发者视图
+          </button>
+          <button class="identity-button" id="identityBtn" type="button">
+            <span class="identity-avatar">U</span>
+            <span id="identityShort">匿名用户</span>
+          </button>
+        </nav>
+      </header>
+
+      <main class="workspace" id="workspace">
+        <section class="conversation" id="conversation" aria-live="polite">
+          <div class="empty-state" id="emptyState">
+            <span class="eyebrow">B 端接口调试台 · V3.5</span>
+            <h1>讯飞晓医 API Playground</h1>
+            <p>通过 POST + SSE 实时查看模型回答与每一个原始事件。</p>
+          </div>
+          <div class="message-list" id="messageList"></div>
+        </section>
+
+        <section class="composer-area" aria-label="请求编辑器">
+          <div class="quick-prompts" id="quickPrompts">
+            <button type="button" data-message="我最近头疼两天，还有点恶心" data-instruction="症状自查（zzzc）">头疼恶心怎么办</button>
+            <button type="button" data-message="布洛芬和其他退烧药可以一起吃吗？" data-instruction="用药建议（yyjy）">布洛芬能一起吃吗</button>
+            <button type="button" data-message="请帮我解读这份体检报告" data-instruction="报告解读（bgjd）">解读体检报告</button>
+            <button type="button" data-message="最近总是睡不好，应该怎么改善？" data-instruction="普通对话（不传指令）">如何改善睡眠</button>
+          </div>
+
+          <div class="request-settings" id="requestSettings" hidden>
+            <div class="settings-header">
+              <div>
+                <span class="section-kicker">请求配置</span>
+                <h2>对话参数</h2>
+              </div>
+              <button class="icon-button" id="closeSettingsBtn" type="button" aria-label="关闭请求配置">×</button>
+            </div>
+
+            <div class="settings-grid">
+              <label class="field field-wide">
+                <span>指令场景</span>
+                <select id="instructionSelect">
+                  <option>普通对话（不传指令）</option>
+                  <option>症状自查（zzzc）</option>
+                  <option>用药建议（yyjy）</option>
+                  <option>报告解读（bgjd）</option>
+                  <option>拍皮肤（pf）</option>
+                </select>
+              </label>
+
+              <label class="switch-field">
+                <span>
+                  <strong>深度思考</strong>
+                  <small>parameter.domain = x1</small>
+                </span>
+                <input id="deepThinking" type="checkbox" />
+                <span class="switch-control"></span>
+              </label>
+
+              <label class="field">
+                <span>uid</span>
+                <input id="uidInput" autocomplete="off" />
+              </label>
+              <label class="field">
+                <span>reqId</span>
+                <span class="input-action">
+                  <input id="reqIdInput" autocomplete="off" />
+                  <button id="regenerateIdsBtn" type="button" title="重新生成">↻</button>
+                </span>
+              </label>
+
+              <label class="check-field">
+                <input id="anonymousToggle" type="checkbox" />
+                <span>匿名单轮对话</span>
+              </label>
+            </div>
+
+            <div class="file-section">
+              <div class="file-heading">
+                <div>
+                  <strong>公网文件 URL</strong>
+                  <small>最多 5 个；图片 4 MB，PDF 20 MB</small>
+                </div>
+                <button class="text-button" id="addFileBtn" type="button">＋ 添加文件</button>
+              </div>
+              <div class="file-list" id="fileList"></div>
+            </div>
+          </div>
+
+          <div class="composer" id="composer">
+            <textarea
+              id="messageInput"
+              rows="3"
+              maxlength="6000"
+              placeholder="输入问题，例如：我最近头疼两天，还有点恶心"
+              aria-label="用户问题"
+            ></textarea>
+            <div class="composer-toolbar">
+              <div class="composer-tools">
+                <button class="add-button" id="settingsBtn" type="button" aria-label="打开请求配置">＋</button>
+                <button class="mode-summary" id="modeSummary" type="button">
+                  <span id="modeName">普通对话</span>
+                  <span class="divider-dot">·</span>
+                  <span id="reasoningMode">标准回答</span>
+                </button>
+              </div>
+              <div class="composer-submit">
+                <span id="charCount">0 字</span>
+                <span class="keyboard-hint">Enter 发送 · Shift+Enter 换行</span>
+                <button class="send-button" id="sendBtn" type="button" disabled aria-label="发送请求">
+                  <svg aria-hidden="true" viewBox="0 0 24 24">
+                    <path d="m12 19V5m-6 6 6-6 6 6" />
+                  </svg>
+                </button>
+                <button class="stop-button" id="stopBtn" type="button" hidden>停止</button>
+              </div>
+            </div>
+          </div>
+          <p class="composer-error" id="composerError" role="alert"></p>
+        </section>
+      </main>
+
+      <aside class="developer-panel" id="developerPanel" aria-label="开发者视图">
+        <div class="panel-header">
+          <div class="panel-tabs" role="tablist">
+            <button class="active" data-tab="request" type="button" role="tab">请求 JSON</button>
+            <button data-tab="response" type="button" role="tab">
+              响应日志
+              <span class="count-badge" id="frameBadge">0</span>
+            </button>
+          </div>
+          <button class="icon-button" id="closeDeveloperBtn" type="button" aria-label="关闭开发者视图">×</button>
+        </div>
+
+        <section class="panel-content active" id="requestPanel" data-panel="request">
+          <div class="panel-intro">
+            <p>下一次请求实际发送的 JSON</p>
+            <div class="panel-actions">
+              <button id="restoreJsonBtn" type="button">恢复自动</button>
+              <button id="formatJsonBtn" type="button">格式化</button>
+              <button id="copyJsonBtn" type="button">复制</button>
+            </div>
+          </div>
+          <textarea class="json-editor" id="jsonEditor" spellcheck="false" aria-label="请求 JSON"></textarea>
+          <p class="json-error" id="jsonError" role="alert"></p>
+        </section>
+
+        <section class="panel-content" id="responsePanel" data-panel="response">
+          <div class="panel-intro">
+            <p>按接收顺序展示上一次请求的原始 SSE 事件</p>
+            <button id="clearFramesBtn" type="button">清空</button>
+          </div>
+          <div class="frame-list" id="frameList">
+            <div class="panel-empty">发送请求后，原始 SSE 事件会显示在这里。</div>
+          </div>
+        </section>
+      </aside>
+
+      <div class="popover connection-popover" id="connectionPopover" hidden>
+        <div class="popover-header">
+          <div>
+            <span class="section-kicker">运行状态</span>
+            <h2>连接与鉴权</h2>
+          </div>
+          <button class="icon-button" data-close-popover type="button">×</button>
+        </div>
+        <div class="credential-form">
+          <label class="field">
+            <span>API 域名</span>
+            <input
+              id="apiBaseUrlInput"
+              type="url"
+              autocomplete="url"
+              placeholder="https://xingyi-api.xfyun.cn"
+            />
+          </label>
+          <label class="field">
+            <span>appId</span>
+            <input
+              id="apiAppIdInput"
+              autocomplete="off"
+              placeholder="请输入晓医提供的 appId"
+            />
+          </label>
+          <label class="field">
+            <span>secret</span>
+            <input
+              id="apiSecretInput"
+              type="password"
+              autocomplete="new-password"
+              placeholder="请输入晓医提供的 secret"
+            />
+          </label>
+          <p class="credential-hint">
+            凭据只提交到本机 Python 进程并保存在内存中，不写入浏览器存储。
+          </p>
+          <button class="primary-button" id="configureApiBtn" type="button">
+            保存并自动获取 Token
+          </button>
+          <p class="credential-error" id="credentialError" role="alert"></p>
+        </div>
+        <div class="status-list">
+          <div><span>API 配置</span><strong id="apiStatus">检查中</strong></div>
+          <div><span>accessToken</span><strong id="tokenStatus">尚未获取</strong></div>
+          <div><span>SSE 请求</span><strong id="wsStatus">空闲</strong></div>
+        </div>
+        <div class="config-note" id="configNote"></div>
+        <button class="secondary-block-button" id="refreshTokenBtn" type="button">
+          仅重新获取 Token
+        </button>
+      </div>
+
+      <div class="popover identity-popover" id="identityPopover" hidden>
+        <div class="popover-header">
+          <div>
+            <span class="section-kicker">当前身份</span>
+            <h2>用户与请求标识</h2>
+          </div>
+          <button class="icon-button" data-close-popover type="button">×</button>
+        </div>
+        <dl>
+          <div><dt>uid</dt><dd id="identityUid">—</dd></div>
+          <div><dt>reqId</dt><dd id="identityReqId">—</dd></div>
+        </dl>
+        <button class="primary-button" id="identityRegenerateBtn" type="button">重新生成</button>
+      </div>
+
+      <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    </div>
+  </body>
+</html>
