@@ -37,6 +37,10 @@ const state = {
   manualJson: false,
   previewTimer: null,
   requestStartedAt: null,
+  appModes: [],
+  activeModeId: "",
+  appModePickerCollapsed: false,
+  promptDrafts: {},
 };
 
 const statusCopy = {
@@ -81,8 +85,24 @@ function setText(selector, value) {
   if (element) element.textContent = value;
 }
 
+function instructionLabelForCode(code) {
+  return (
+    Object.entries(instructionCodes).find(([, value]) => value === code)?.[0] ||
+    "General Consultation (common)"
+  );
+}
+
+function activeAppMode() {
+  return state.appModes.find((mode) => mode.id === state.activeModeId) || null;
+}
+
 function selectedInstruction() {
-  return $("#instructionSelect").value;
+  const override = $("#instructionSelect").value;
+  if (override) return override;
+  const mode = activeAppMode();
+  return mode
+    ? instructionLabelForCode(mode.inputScene)
+    : "General Consultation (common)";
 }
 
 function instructionShort(label = selectedInstruction()) {
@@ -139,6 +159,10 @@ function collectPayload() {
     ext_params: parseJsonField("#extParamsInput", "extParams", {
       emptyObjectAsNull: true,
     }),
+    prompt_enabled: $("#triagePromptToggle").checked,
+    prompt_template: $("#promptTemplateInput").value || undefined,
+    report_ocr_content: $("#reportOcrInput").value,
+    user_health_profile: $("#healthProfileInput").value,
   };
 }
 
@@ -175,6 +199,114 @@ async function loadConfigStatus() {
     renderConnection({ configured: false, missing: [], error: error.message });
   }
   updateSendState();
+}
+
+async function loadPromptPresets() {
+  try {
+    const result = await apiJson("/api/prompt/presets");
+    state.appModes = result.presets ?? [];
+    renderAppModes();
+    renderAppModePickerState();
+    updatePromptDirectToggle();
+  } catch (error) {
+    $("#triagePromptToggle").checked = false;
+    showToast(`Prompt presets unavailable: ${error.message}`);
+  }
+}
+
+function renderAppModes() {
+  const grid = $("#appModeGrid");
+  grid.replaceChildren();
+  const icons = {
+    symptom: "⌕",
+    report: "▤",
+    medication: "✚",
+    specialty: "◎",
+  };
+  state.appModes.forEach((mode) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "app-mode-card";
+    button.classList.toggle("active", mode.id === state.activeModeId);
+    button.setAttribute("aria-pressed", String(mode.id === state.activeModeId));
+
+    const icon = document.createElement("span");
+    icon.className = "app-mode-icon";
+    icon.setAttribute("aria-hidden", "true");
+    icon.textContent = icons[mode.id] || "◇";
+
+    const label = document.createElement("strong");
+    label.textContent = mode.label;
+    const description = document.createElement("small");
+    description.textContent = mode.description;
+    const promptState = document.createElement("span");
+    promptState.className = `prompt-state ${
+      mode.promptConfigured ? "ready" : "pending"
+    }`;
+    promptState.textContent = mode.promptConfigured
+      ? "Prompt ready"
+      : "Prompt pending";
+
+    button.append(icon, label, promptState, description);
+    button.addEventListener("click", () => selectAppMode(mode.id));
+    grid.append(button);
+  });
+}
+
+function renderAppModePickerState() {
+  const mode = activeAppMode();
+  const collapsed = state.appModePickerCollapsed;
+  $("#appModePicker").classList.toggle("collapsed", collapsed);
+  $("#appModeToggle").setAttribute("aria-expanded", String(!collapsed));
+  $("#appModeGrid").setAttribute("aria-hidden", String(collapsed));
+  setText("#appModeKicker", mode ? "Selected service" : "Choose a service");
+  setText(
+    "#appModeHeading",
+    mode?.label ?? "How can Xiaoyi help today?",
+  );
+  setText("#appModeToggleLabel", collapsed ? "Change" : "Hide");
+}
+
+function setAppModePickerCollapsed(collapsed) {
+  state.appModePickerCollapsed = collapsed;
+  renderAppModePickerState();
+}
+
+function selectAppMode(modeId) {
+  const previous = activeAppMode();
+  if (previous?.promptConfigured) {
+    state.promptDrafts[previous.id] = $("#promptTemplateInput").value;
+  }
+
+  state.activeModeId = modeId;
+  const mode = activeAppMode();
+  if (!mode) return;
+
+  $("#instructionSelect").value = "";
+  $("#messageInput").placeholder = mode.inputPlaceholder;
+  $("#triagePromptToggle").checked = Boolean(mode.promptConfigured);
+  $("#triagePromptToggle").disabled = !mode.promptConfigured;
+  $("#promptTemplateInput").disabled = !mode.promptConfigured;
+  $("#promptTemplateInput").value = mode.promptConfigured
+    ? state.promptDrafts[mode.id] ?? mode.promptTemplate
+    : "";
+  $("#reportOcrField").hidden = mode.id !== "report";
+  $("#healthProfileField").hidden = mode.id !== "medication";
+  setText("#activePromptName", `${mode.label} Prompt`);
+  setText("#promptTemplateLabel", `${mode.label} Prompt template`);
+  setText(
+    "#activePromptDescription",
+    mode.promptConfigured
+      ? "Enabled; edit the template in Advanced parameters"
+      : "Prompt pending; this service currently uses its raw API scene",
+  );
+  state.manualJson = false;
+  renderAppModes();
+  setAppModePickerCollapsed(true);
+  updateComposer();
+  updateModeSummary();
+  schedulePreview();
+  $("#messageInput").focus();
 }
 
 function renderConnection(config = {}) {
@@ -240,8 +372,19 @@ function updateIdentity() {
   state.chatId = $("#chatIdInput").value.trim();
   state.traceId = $("#traceIdInput").value.trim();
   const anonymous = $("#anonymousToggle").checked;
-  $("#uidInput").disabled = anonymous;
   const visibleUid = anonymous ? "anonymous" : state.uid || "Not provided";
+  setText(
+    "#uidRequestStatus",
+    anonymous
+      ? "Editable, but omitted from the current request"
+      : state.uid
+        ? "Included in the current request"
+        : "Enter a stable user ID to include uid",
+  );
+  $("#uidRequestStatus").classList.toggle(
+    "included",
+    !anonymous && Boolean(state.uid),
+  );
   setText("#identityShort", visibleUid.length > 13 ? `${visibleUid.slice(0, 11)}…` : visibleUid);
   setText("#identityUid", visibleUid);
   setText("#identityChatId", state.chatId || "Not provided");
@@ -259,31 +402,109 @@ function regenerateIds() {
   schedulePreview();
 }
 
-function detectInstruction(text) {
-  if (/skin|rash|acne|photo|皮肤|皮疹|痘|拍照/i.test(text)) {
+function detectInstruction(text, files = []) {
+  const attachedFiles = files.filter((file) => file.inputMediaId?.trim());
+  const imageFiles = attachedFiles.filter((file) => file.type === "image");
+  const reportFiles = attachedFiles.filter((file) => file.type === "pdf");
+
+  if (
+    attachedFiles.length > 1 ||
+    /multiple reports|several reports|多份报告|多个报告|综合解读/i.test(text)
+  ) {
+    return "Multi-type Report Explanation V2";
+  }
+  if (imageFiles.length === 1) {
     return "Single-image Active Consultation";
   }
-  if (/report|examination|laboratory|test result|报告|体检|化验|检查单/i.test(text)) {
+  if (
+    reportFiles.length ||
+    /report|examination|laboratory|test result|报告|体检|化验|检查单/i.test(text)
+  ) {
     return "Health Examination Report Explanation";
   }
-  if (/medicine|medication|dose|ibuprofen|amoxicillin|药|服用|吃吗|剂量|布洛芬|阿莫西林/i.test(text)) {
+  if (
+    /medicine|medication|dose|ibuprofen|amoxicillin|药|服用|吃吗|剂量|布洛芬|阿莫西林/i.test(
+      text,
+    )
+  ) {
     return "Medication Advice (yyjy · Legacy)";
   }
-  if (/headache|nausea|fever|cough|symptom|unwell|头疼|头痛|恶心|发烧|咳嗽|症状|不舒服/i.test(text)) {
+  if (
+    /headache|nausea|fever|cough|symptom|unwell|skin|rash|acne|头疼|头痛|恶心|发烧|咳嗽|症状|不舒服|皮肤|皮疹|痘/i.test(
+      text,
+    )
+  ) {
     return "AI Clinic / Symptom Checker (zzzc)";
   }
   return "General Consultation (common)";
 }
 
-function updateModeSummary(autoDetect = false) {
+function sceneDetectionReason(instruction) {
+  const mode = activeAppMode();
+  const attachedFiles = state.files.filter((file) => file.inputMediaId?.trim());
+  if ($("#instructionSelect").value) {
+    return "Developer override is active";
+  }
+  if (mode) {
+    return `Selected app service: ${mode.label}`;
+  }
+  if (attachedFiles.length > 1) return "Detected multiple attached files";
+  if (attachedFiles.some((file) => file.type === "image")) {
+    return "Detected an attached image";
+  }
+  if (attachedFiles.some((file) => file.type === "pdf")) {
+    return "Detected an attached report";
+  }
+  const reasons = {
+    "AI Clinic / Symptom Checker (zzzc)": "Detected symptom-related wording",
+    "Health Examination Report Explanation": "Detected report-related wording",
+    "Multi-type Report Explanation V2": "Detected a multi-report request",
+    "Medication Advice (yyjy · Legacy)": "Detected medication-related wording",
+    "General Consultation (common)": "Fallback for general health questions",
+  };
+  return reasons[instruction] || "Automatically selected from the current request";
+}
+
+function updateModeSummary({ renderFileList = true } = {}) {
   const instruction = selectedInstruction();
-  setText("#modeName", `${instructionShort(instruction)}${autoDetect ? " · Auto-detected" : ""}`);
+  const mode = activeAppMode();
+  const automatic = !$("#instructionSelect").value;
+  const noSelection = !mode && automatic;
+  setText(
+    "#modeName",
+    noSelection
+      ? "Choose a service"
+      : `${instructionShort(instruction)} · ${
+          automatic ? "App preset" : "Manual override"
+        }`,
+  );
+  setText("#detectedSceneName", noSelection ? "Choose a service" : instruction);
+  setText(
+    "#sceneDetectionReason",
+    noSelection
+      ? "Select one of the four app services above"
+      : sceneDetectionReason(instruction),
+  );
+  setText(
+    "#promptStatus",
+    !mode
+      ? "No Prompt loaded"
+      : mode.promptConfigured && $("#triagePromptToggle").checked
+        ? `${mode.label} Prompt enabled`
+        : `${mode.label}: Prompt disabled; raw input will be sent`,
+  );
+  setText(
+    "#sceneModeBadge",
+    noSelection ? "Not selected" : automatic ? "App preset" : "Manual override",
+  );
+  $("#sceneModeBadge").classList.toggle("manual", !automatic);
   const thinkingLabels = {
     disabled: "Standard response",
     enabled: "Deep reasoning",
     auto: "Automatic reasoning",
   };
   setText("#reasoningMode", thinkingLabels[$("#thinkingSelect").value]);
+  updatePromptDirectToggle();
   if (
     ["pf", "imageActiveConsultation"].includes(instructionCodes[instruction])
   ) {
@@ -297,7 +518,35 @@ function updateModeSummary(autoDetect = false) {
     }
     state.files[0].type = "image";
   }
-  renderFiles();
+  if (renderFileList) renderFiles();
+  updateSendState();
+}
+
+function updatePromptDirectToggle() {
+  const button = $("#promptDirectToggle");
+  const mode = activeAppMode();
+  const available = Boolean(mode?.promptConfigured);
+  const enabled = available && $("#triagePromptToggle").checked;
+  button.disabled = !available;
+  button.classList.toggle("direct", available && !enabled);
+  button.setAttribute("aria-pressed", String(enabled));
+  button.textContent = !available
+    ? "Prompt unavailable"
+    : enabled
+      ? "Prompt ON"
+      : "Prompt OFF · Direct";
+  button.title = !available
+    ? "Choose a service before changing Prompt mode"
+    : enabled
+      ? "Prompt is enabled. Click to send the raw user input directly."
+      : "Prompt is disabled. Click to restore the selected service Prompt.";
+}
+
+function applyPromptEnabled(enabled) {
+  $("#triagePromptToggle").checked = enabled;
+  updateModeSummary({ renderFileList: false });
+  state.manualJson = false;
+  schedulePreview();
 }
 
 function updateComposer() {
@@ -312,7 +561,8 @@ function updateSendState() {
   const hasContent =
     $("#messageInput").value.trim() ||
     state.files.some((file) => file.inputMediaId.trim());
-  $("#sendBtn").disabled = !hasContent || state.running;
+  const hasService = Boolean(state.activeModeId || $("#instructionSelect").value);
+  $("#sendBtn").disabled = !hasService || !hasContent || state.running;
 }
 
 function isHttpUrl(value) {
@@ -342,6 +592,7 @@ async function resolveImageFile(file) {
     showToast("Image processed and attached");
     schedulePreview();
     updateSendState();
+    updateModeSummary({ renderFileList: false });
   } catch (error) {
     file.status = `Image processing failed: ${error.message}`;
   } finally {
@@ -371,6 +622,7 @@ function renderFiles() {
       file.status = "";
       schedulePreview();
       updateSendState();
+      updateModeSummary({ renderFileList: false });
       renderResolveButton();
     });
 
@@ -390,6 +642,7 @@ function renderFiles() {
     type.disabled = imageOnly;
     type.addEventListener("change", () => {
       file.type = type.value;
+      updateModeSummary();
       schedulePreview();
     });
 
@@ -416,7 +669,7 @@ function renderFiles() {
     remove.title = "Remove file";
     remove.addEventListener("click", () => {
       state.files.splice(index, 1);
-      renderFiles();
+      updateModeSummary();
       schedulePreview();
       updateSendState();
     });
@@ -463,7 +716,7 @@ function addFile() {
     fileSource: "current",
     status: "",
   });
-  renderFiles();
+  updateModeSummary();
 }
 
 function schedulePreview() {
@@ -826,6 +1079,11 @@ function recordErrorLog(message, details = {}) {
 
 async function sendRequest() {
   $("#composerError").textContent = "";
+  if (!state.activeModeId && !$("#instructionSelect").value) {
+    $("#composerError").textContent =
+      "Choose one of the four app services before sending.";
+    return;
+  }
   if (state.files.some((file) => isHttpUrl(file.inputMediaId))) {
     $("#composerError").textContent =
       "Resolve each public image URL to an inputMediaId before sending.";
@@ -1049,14 +1307,17 @@ function togglePopover(popover) {
   popover.hidden = !shouldOpen;
 }
 
+function closeRequestSettings({ confirmSaved = false } = {}) {
+  const panel = $("#requestSettings");
+  if (panel.hidden) return;
+  panel.hidden = true;
+  if (confirmSaved) showToast("Request settings saved");
+}
+
 function bindEvents() {
   $("#messageInput").addEventListener("input", () => {
     updateComposer();
-    const detected = detectInstruction($("#messageInput").value);
-    if (detected !== selectedInstruction()) {
-      $("#instructionSelect").value = detected;
-      updateModeSummary(true);
-    }
+    updateModeSummary({ renderFileList: false });
     schedulePreview();
   });
   $("#messageInput").addEventListener("keydown", (event) => {
@@ -1067,15 +1328,44 @@ function bindEvents() {
   });
   $("#sendBtn").addEventListener("click", sendRequest);
   $("#stopBtn").addEventListener("click", stopRequest);
+  $("#promptDirectToggle").addEventListener("click", () => {
+    applyPromptEnabled(!$("#triagePromptToggle").checked);
+  });
+  $("#appModeToggle").addEventListener("click", () => {
+    setAppModePickerCollapsed(!state.appModePickerCollapsed);
+  });
 
   $("#settingsBtn").addEventListener("click", () => {
-    $("#requestSettings").hidden = !$("#requestSettings").hidden;
+    const panel = $("#requestSettings");
+    if (panel.hidden) {
+      panel.hidden = false;
+    } else {
+      closeRequestSettings();
+    }
   });
   $("#modeSummary").addEventListener("click", () => {
     $("#requestSettings").hidden = false;
   });
   $("#closeSettingsBtn").addEventListener("click", () => {
-    $("#requestSettings").hidden = true;
+    closeRequestSettings({ confirmSaved: true });
+  });
+  document.addEventListener("pointerdown", (event) => {
+    const target = event.target;
+    const panel = $("#requestSettings");
+    if (
+      panel.hidden ||
+      !(target instanceof Element) ||
+      panel.contains(target) ||
+      target.closest("#settingsBtn, #modeSummary")
+    ) {
+      return;
+    }
+    closeRequestSettings({ confirmSaved: true });
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      closeRequestSettings({ confirmSaved: true });
+    }
   });
   $("#instructionSelect").addEventListener("change", () => {
     updateModeSummary();
@@ -1085,7 +1375,23 @@ function bindEvents() {
     updateModeSummary();
     schedulePreview();
   });
+  $("#triagePromptToggle").addEventListener("change", () => {
+    applyPromptEnabled($("#triagePromptToggle").checked);
+  });
+  $("#promptTemplateInput").addEventListener("input", () => {
+    const mode = activeAppMode();
+    if (mode?.promptConfigured) {
+      state.promptDrafts[mode.id] = $("#promptTemplateInput").value;
+    }
+    state.manualJson = false;
+    schedulePreview();
+  });
+  $("#reportOcrInput").addEventListener("input", schedulePreview);
+  $("#healthProfileInput").addEventListener("input", schedulePreview);
   $("#uidInput").addEventListener("input", () => {
+    if ($("#uidInput").value.trim()) {
+      $("#anonymousToggle").checked = false;
+    }
     updateIdentity();
     schedulePreview();
   });
@@ -1115,17 +1421,6 @@ function bindEvents() {
     "#extParamsInput",
   ].forEach((selector) => {
     $(selector).addEventListener("input", schedulePreview);
-  });
-
-  $$("#quickPrompts button").forEach((button) => {
-    button.addEventListener("click", () => {
-      $("#messageInput").value = button.dataset.message;
-      $("#instructionSelect").value = button.dataset.instruction;
-      updateComposer();
-      updateModeSummary();
-      schedulePreview();
-      $("#messageInput").focus();
-    });
   });
 
   $("#developerToggle").addEventListener("click", () => {
@@ -1275,7 +1570,8 @@ async function init() {
   state.historyEnabled = $("#historyEnabledToggle").checked;
   renderFrameList();
   bindEvents();
-  await Promise.all([loadConfigStatus(), refreshPreview(true)]);
+  await Promise.all([loadConfigStatus(), loadPromptPresets()]);
+  await refreshPreview(true);
 }
 
 init();

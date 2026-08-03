@@ -37,6 +37,9 @@ class WebRouteTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.client_context.__exit__(None, None, None)
 
+    def tearDown(self):
+        app.session_registry.reset_registry()
+
     def test_frontend_is_served(self):
         response = self.client.get("/")
         self.assertEqual(response.status_code, 200)
@@ -54,6 +57,40 @@ class WebRouteTests(unittest.TestCase):
         self.assertIn("configured", body)
         self.assertNotIn("secret", body)
         self.assertNotIn("accessToken", body)
+
+    def test_specialty_triage_prompt_template_is_available(self):
+        response = self.client.get("/api/prompt/template")
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["name"], "specialty_triage")
+        self.assertIn("{{用户输入的症状文本}}", body["template"])
+        self.assertIn("【严格禁止事项】", body["template"])
+
+    def test_app_prompt_presets_expose_four_services(self):
+        response = self.client.get("/api/prompt/presets")
+        self.assertEqual(response.status_code, 200)
+        presets = response.json()["presets"]
+        self.assertEqual(
+            [item["id"] for item in presets],
+            ["symptom", "report", "medication", "specialty"],
+        )
+        configured = {
+            item["id"]: item["promptConfigured"]
+            for item in presets
+        }
+        self.assertEqual(
+            configured,
+            {
+                "symptom": True,
+                "report": True,
+                "medication": True,
+                "specialty": True,
+            },
+        )
+        self.assertEqual(
+            {item["inputScene"] for item in presets},
+            {"common"},
+        )
 
     def test_runtime_configuration_gets_token_without_exposing_it(self):
         with (
@@ -238,6 +275,32 @@ class WebRouteTests(unittest.TestCase):
         self.assertEqual(request["parameters"]["inputScene"], "common")
         self.assertEqual(request["parameters"]["userInput"]["content"], "")
 
+    def test_preview_applies_specialty_triage_prompt(self):
+        response = self.client.post(
+            "/api/request/preview",
+            json={
+                "input_scene": "zzzc",
+                "message": "我头疼两天，还有点恶心",
+                "uid": "",
+                "chat_id": "chat-123456",
+                "trace_id": "trace-123456",
+                "prompt_enabled": True,
+                "prompt_template": (
+                    "Role: triage assistant\n"
+                    "User symptoms: {{用户输入的症状文本}}"
+                ),
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        content = response.json()["request"]["parameters"]["userInput"]["content"]
+        self.assertEqual(
+            content,
+            (
+                "【本次用户输入】\n我头疼两天，还有点恶心\n\n"
+                "Role: triage assistant\nUser symptoms: 我头疼两天，还有点恶心"
+            ),
+        )
+
     def test_image_url_route_returns_media_id_without_exposing_token(self):
         with (
             patch.object(
@@ -377,6 +440,44 @@ class WebRouteTests(unittest.TestCase):
         self.assertIn('"type": "error"', response.text)
         self.assertIn("without a RUN_FINISHED", response.text)
         self.assertNotIn('"type": "complete"', response.text)
+
+    def test_v35_chat_route_rejects_conflicting_chat_ownership_before_upstream(self):
+        async def fake_events(*_args, **_kwargs):
+            yield SSEEvent(
+                raw='data: {"event":{"type":"RUN_STARTED"}}',
+                data='{"event":{"type":"RUN_STARTED"}}',
+            )
+            yield SSEEvent(
+                raw='data: {"event":{"type":"RUN_FINISHED"}}',
+                data='{"event":{"type":"RUN_FINISHED"}}',
+            )
+
+        first_request = {**V35_REQUEST, "uid": "user-A", "chatId": "chat-own-1"}
+        second_request = {**V35_REQUEST, "uid": "user-B", "chatId": "chat-own-1"}
+
+        with (
+            patch.object(
+                app.token_provider,
+                "get",
+                new=AsyncMock(return_value="private-token"),
+            ) as get_token,
+            patch.object(app, "stream_sse_events", new=fake_events),
+        ):
+            response = self.client.post(
+                "/api/chat/stream",
+                json={"request": first_request},
+            )
+            self.assertEqual(response.status_code, 200)
+            self.assertIn('"type": "complete"', response.text)
+
+            conflict = self.client.post(
+                "/api/chat/stream",
+                json={"request": second_request},
+            )
+
+        self.assertEqual(conflict.status_code, 403)
+        self.assertIn("CHAT_OWNERSHIP_MISMATCH", conflict.text)
+        self.assertEqual(get_token.await_count, 1)
 
     def test_v35_chat_route_converts_run_error_to_local_error(self):
         async def fake_events(*_args, **_kwargs):

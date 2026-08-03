@@ -5,8 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light" />
     <title>Xunfei Xiaoyi API Playground</title>
-    <link rel="stylesheet" href="/static/styles.css?v=20260729-6" />
-    <script src="/static/app.js?v=20260729-6" defer></script>
+    <link rel="stylesheet" href="/static/styles.css?v=20260730-7" />
+    <script src="/static/app.js?v=20260730-7" defer></script>
   </head>
   <body>
     <div class="app-shell">
@@ -46,12 +46,25 @@
         </section>
 
         <section class="composer-area" aria-label="Request editor">
-          <div class="quick-prompts" id="quickPrompts">
-            <button type="button" data-message="I have had a headache and nausea for two days." data-instruction="AI Clinic / Symptom Checker (zzzc)">Headache and nausea</button>
-            <button type="button" data-message="Can I take ibuprofen with another fever reducer?" data-instruction="Medication Advice (yyjy · Legacy)">Medication interaction</button>
-            <button type="button" data-message="Please explain this health examination report." data-instruction="Health Examination Report Explanation">Explain a health report</button>
-            <button type="button" data-message="I have been sleeping poorly. How can I improve my sleep?" data-instruction="General Consultation (common)">Improve sleep</button>
-          </div>
+          <section class="app-mode-picker" id="appModePicker" aria-labelledby="appModeHeading">
+            <div class="app-mode-heading">
+              <div>
+                <span class="section-kicker" id="appModeKicker">Choose a service</span>
+                <h2 id="appModeHeading">How can Xiaoyi help today?</h2>
+              </div>
+              <button
+                class="app-mode-toggle"
+                id="appModeToggle"
+                type="button"
+                aria-expanded="true"
+                aria-controls="appModeGrid"
+              >
+                <span id="appModeToggleLabel">Hide</span>
+                <span class="app-mode-toggle-icon" aria-hidden="true">⌃</span>
+              </button>
+            </div>
+            <div class="app-mode-grid" id="appModeGrid"></div>
+          </section>
 
           <div class="request-settings" id="requestSettings" hidden>
             <div class="settings-header">
@@ -63,30 +76,15 @@
             </div>
 
             <div class="settings-grid">
-              <label class="field field-wide">
-                <span>inputScene</span>
-                <select id="instructionSelect">
-                  <optgroup label="V3.5 scenes">
-                    <option>General Consultation (common)</option>
-                    <option>AI Clinic / Symptom Checker (zzzc)</option>
-                    <option>Health Examination Report Explanation</option>
-                    <option>Multi-type Report Explanation V2</option>
-                    <option>Single-image Active Consultation</option>
-                    <option>Multimodal Model</option>
-                  </optgroup>
-                  <optgroup label="Documentation examples / special flows">
-                    <option>Continue Consultation</option>
-                    <option>Health Consultation (documentation example)</option>
-                  </optgroup>
-                  <optgroup label="Legacy compatibility">
-                    <option>Medication Advice (yyjy · Legacy)</option>
-                    <option>Report Explanation (bgjd · Legacy)</option>
-                    <option>Hospital Recommendation (yytj · Legacy)</option>
-                    <option>Department Recommendation (kstj · Legacy)</option>
-                    <option>Skin Analysis (pf · Legacy)</option>
-                  </optgroup>
-                </select>
-              </label>
+              <div class="scene-detection field-wide">
+                <div>
+                  <span>Detected inputScene</span>
+                  <strong id="detectedSceneName">General Consultation (common)</strong>
+                  <small id="sceneDetectionReason">Fallback for general health questions</small>
+                  <small id="promptStatus">Specialty triage prompt enabled</small>
+                </div>
+                <span class="scene-mode-badge" id="sceneModeBadge">Automatic</span>
+              </div>
 
               <label class="field">
                 <span>thinking</span>
@@ -99,7 +97,14 @@
 
               <label class="field">
                 <span>uid</span>
-                <input id="uidInput" autocomplete="off" />
+                <input
+                  id="uidInput"
+                  autocomplete="off"
+                  aria-describedby="uidRequestStatus"
+                />
+                <small class="uid-request-status" id="uidRequestStatus">
+                  Omitted while anonymous mode is enabled
+                </small>
               </label>
               <label class="field">
                 <span>chatId</span>
@@ -139,7 +144,7 @@
 
               <label class="check-field">
                 <input id="anonymousToggle" type="checkbox" checked />
-                <span>Anonymous single-turn request (omit uid)</span>
+                <span>Omit uid for an anonymous single-turn request</span>
               </label>
 
               <label class="switch-field" id="historySwitchField">
@@ -148,6 +153,15 @@
                   <small>Include context when enabled; omit history when disabled</small>
                 </div>
                 <input id="historyEnabledToggle" type="checkbox" checked />
+                <span class="switch-control"></span>
+              </label>
+
+              <label class="switch-field">
+                <div>
+                  <strong id="activePromptName">Prompt preset</strong>
+                  <small id="activePromptDescription">Choose a service to load its Prompt</small>
+                </div>
+                <input id="triagePromptToggle" type="checkbox" disabled />
                 <span class="switch-control"></span>
               </label>
             </div>
@@ -168,7 +182,68 @@
             </div>
 
             <details class="advanced-settings">
-              <summary>Advanced JSON parameters</summary>
+              <summary>Advanced parameters and developer overrides</summary>
+              <label class="field developer-scene-override">
+                <span>inputScene override</span>
+                <select id="instructionSelect">
+                  <option value="">Auto detect (recommended)</option>
+                  <optgroup label="V3.5 scenes">
+                    <option>General Consultation (common)</option>
+                    <option>AI Clinic / Symptom Checker (zzzc)</option>
+                    <option>Health Examination Report Explanation</option>
+                    <option>Multi-type Report Explanation V2</option>
+                    <option>Single-image Active Consultation</option>
+                    <option>Multimodal Model</option>
+                  </optgroup>
+                  <optgroup label="Documentation examples / special flows">
+                    <option>Continue Consultation</option>
+                    <option>Health Consultation (documentation example)</option>
+                  </optgroup>
+                  <optgroup label="Legacy compatibility">
+                    <option>Medication Advice (yyjy · Legacy)</option>
+                    <option>Report Explanation (bgjd · Legacy)</option>
+                    <option>Hospital Recommendation (yytj · Legacy)</option>
+                    <option>Department Recommendation (kstj · Legacy)</option>
+                    <option>Skin Analysis (pf · Legacy)</option>
+                  </optgroup>
+                </select>
+                <small>
+                  Leave this on Auto detect for normal use. Select a scene only when testing
+                  a specific API route.
+                </small>
+              </label>
+              <label class="field prompt-template-field">
+                <span id="promptTemplateLabel">Active Prompt template</span>
+                <textarea
+                  id="promptTemplateInput"
+                  rows="18"
+                  spellcheck="false"
+                  aria-describedby="promptTemplateHint"
+                ></textarea>
+                <small id="promptTemplateHint">
+                  Keep the placeholders used by this preset. Supported values:
+                  {user_input}, {report_ocr_content}, {user_health_profile}, and
+                  {{用户输入的症状文本}}.
+                </small>
+              </label>
+              <label class="field prompt-context-field" id="reportOcrField" hidden>
+                <span>Report OCR content</span>
+                <textarea
+                  id="reportOcrInput"
+                  rows="8"
+                  spellcheck="false"
+                  placeholder="Paste OCR text or structured report data here. Leave blank when relying on an attached report."
+                ></textarea>
+              </label>
+              <label class="field prompt-context-field" id="healthProfileField" hidden>
+                <span>User health profile</span>
+                <textarea
+                  id="healthProfileInput"
+                  rows="6"
+                  spellcheck="false"
+                  placeholder="Optional: allergies, chronic conditions, pregnancy, age group, or other relevant context."
+                ></textarea>
+              </label>
               <div class="advanced-grid">
                 <label class="field">
                   <span>history</span>
@@ -208,6 +283,16 @@
                   <span id="modeName">General Consultation</span>
                   <span class="divider-dot">·</span>
                   <span id="reasoningMode">Standard response</span>
+                </button>
+                <button
+                  class="prompt-direct-toggle"
+                  id="promptDirectToggle"
+                  type="button"
+                  aria-pressed="false"
+                  disabled
+                  title="Choose a service before changing Prompt mode"
+                >
+                  Prompt unavailable
                 </button>
               </div>
               <div class="composer-submit">

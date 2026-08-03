@@ -4,12 +4,12 @@ import asyncio
 import json
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, AsyncGenerator
 from urllib.parse import urlparse
 
 import gradio as gr
 from fastapi import Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -22,6 +22,11 @@ from xunfei_playground.config import (
 )
 from xunfei_playground.errors import PlaygroundError
 from xunfei_playground.media import resolve_image_url
+from xunfei_playground.prompts import (
+    APP_PROMPT_PRESETS,
+    SPECIALTY_TRIAGE_PROMPT,
+    render_prompt_template,
+)
 from xunfei_playground.request_builder import (
     build_v35_request,
     new_id,
@@ -29,6 +34,8 @@ from xunfei_playground.request_builder import (
 )
 from xunfei_playground.response_parser import V35StreamState
 from xunfei_playground.sse_client import stream_sse_events
+from xunfei_playground import session_registry
+from xunfei_playground.session_registry import claim_chat_id, get_chat_owner
 
 ROOT = Path(__file__).resolve().parent
 FRONTEND_DIR = ROOT / "frontend"
@@ -66,6 +73,10 @@ class PreviewInput(BaseModel):
     background: list[dict[str, Any]] | None = None
     dial_status: dict[str, Any] | None = None
     ext_params: dict[str, Any] | None = None
+    prompt_enabled: bool = False
+    prompt_template: str = SPECIALTY_TRIAGE_PROMPT
+    report_ocr_content: str = ""
+    user_health_profile: str = ""
 
 
 class ConfigureInput(BaseModel):
@@ -111,6 +122,16 @@ def _configuration_payload() -> dict[str, Any]:
 
 def _build_preview(payload: PreviewInput) -> dict[str, Any]:
     settings = _active_settings()
+    content = (
+        render_prompt_template(
+            payload.prompt_template,
+            payload.message,
+            report_ocr_content=payload.report_ocr_content,
+            user_health_profile=payload.user_health_profile,
+        )
+        if payload.prompt_enabled
+        else payload.message
+    )
     files = [
         {
             "inputMediaId": item.input_media_id or item.url,
@@ -122,7 +143,7 @@ def _build_preview(payload: PreviewInput) -> dict[str, Any]:
     ]
     return build_v35_request(
         app_id=settings.app_id or "<Configure XUNFEI_APP_ID>",
-        content=payload.message,
+        content=content,
         uid=payload.uid,
         chat_id=payload.chat_id,
         trace_id=payload.trace_id,
@@ -149,6 +170,28 @@ async def index() -> FileResponse:
 @server.get("/api/config/status")
 async def config_status() -> dict[str, Any]:
     return _configuration_payload()
+
+
+@server.get("/api/prompt/template")
+async def prompt_template() -> dict[str, str]:
+    return {
+        "name": "specialty_triage",
+        "template": SPECIALTY_TRIAGE_PROMPT,
+        "placeholder": "{{用户输入的症状文本}}",
+    }
+
+
+@server.get("/api/prompt/presets")
+async def prompt_presets() -> dict[str, Any]:
+    return {
+        "presets": [
+            {
+                **preset,
+                "promptConfigured": bool(preset["promptTemplate"]),
+            }
+            for preset in APP_PROMPT_PRESETS
+        ]
+    }
 
 
 @server.post("/api/configure")
@@ -266,22 +309,58 @@ def _reject_unresolved_file_urls(request: dict[str, Any]) -> None:
             )
 
 
+def _validation_error_stream(message: str) -> AsyncGenerator[str, None]:
+    async def generator() -> AsyncGenerator[str, None]:
+        yield _local_sse(
+            {
+                "type": "error",
+                "stage": "validation",
+                "message": message,
+                "summary": None,
+            }
+        )
+    return generator()
+
+
 @server.post("/api/chat/stream")
 async def chat_stream(
     payload: ChatStreamInput,
     browser_request: Request,
-) -> StreamingResponse:
+):
+    try:
+        _reject_unresolved_file_urls(payload.request)
+        validate_v35_request(payload.request)
+    except PlaygroundError as exc:
+        return StreamingResponse(
+            _validation_error_stream(str(exc)),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    chat_id = str(payload.request.get("chatId") or "")
+    uid = str(payload.request.get("uid") or "")
+    if not claim_chat_id(uid, chat_id):
+        return JSONResponse(
+            status_code=403,
+            content={
+                "ok": False,
+                "error": "CHAT_OWNERSHIP_MISMATCH: The chatId belongs to a different user.",
+                "code": "CHAT_OWNERSHIP_MISMATCH",
+            },
+        )
+
     async def event_stream():
         event_count = 0
         stage = "validation"
         stream_state: V35StreamState | None = None
         try:
-            _reject_unresolved_file_urls(payload.request)
-            validate_v35_request(payload.request)
             stream_state = V35StreamState(
-                chat_id=str(payload.request.get("chatId") or ""),
+                chat_id=chat_id,
                 trace_id=str(payload.request.get("traceId") or ""),
-                uid=str(payload.request.get("uid") or ""),
+                uid=uid,
             )
             settings = _active_settings()
             stage = "authentication"

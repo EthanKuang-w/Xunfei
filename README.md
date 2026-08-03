@@ -195,6 +195,13 @@ A recommended integration workflow is:
 
 - V3.5 general conversation over POST + SSE
 - Automatic V3.5 request construction and validation
+- Automatic `inputScene` routing from the message and attached file types,
+  with an optional developer override
+- Four app-level service presets: symptom consultation, report explanation,
+  medication consultation, and specialty recommendation
+- Editable Prompt templates with support for `{user_input}`,
+  `{report_ocr_content}`, `{user_health_profile}`, and
+  `{{用户输入的症状文本}}`
 - Manual JSON editing, formatting, copying, and restoration
 - V3.5, documentation-example, special-flow, and Legacy scenes
 - `thinking=disabled/enabled/auto`
@@ -234,6 +241,28 @@ object URLs. Put the image at a public URL first, or obtain the vendor's
 separate media-upload API specification if one exists for your tenant.
 
 ## Troubleshooting
+
+### Specialty triage prompt
+
+Choose one of the four app services before sending a request. Each service loads
+its own editable Prompt and uses the `common` scene by default, which is the
+combination verified to honor custom instructions. A developer can still
+override `inputScene` for comparison testing.
+
+For a configured service, the user still enters only the symptom description.
+Before generating the V3.5 request, the local backend replaces the active
+template variables and writes the rendered result to
+`parameters.userInput.content`. The user input is also placed at the
+beginning of the rendered content because the structured Xiaoyi service gives
+earlier text greater practical weight.
+
+Expand **Advanced parameters and developer overrides** to inspect or edit the
+active template. Keep the placeholder in the template. A developer override can
+still select a different `inputScene` for comparison testing.
+
+Report Explanation exposes an optional OCR text field. Medication Consultation
+exposes an optional health-profile field. Blank report OCR content tells Xiaoyi
+to use the attached report; a blank health profile is rendered as not provided.
 
 ### API not configured
 
