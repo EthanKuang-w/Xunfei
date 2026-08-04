@@ -5,8 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light" />
     <title>Xunfei Xiaoyi API Playground</title>
-    <link rel="stylesheet" href="/static/styles.css?v=20260730-7" />
-    <script src="/static/app.js?v=20260730-7" defer></script>
+    <link rel="stylesheet" href="/static/styles.css?v=20260804-7" />
+    <script src="/static/app.js?v=20260804-7" defer></script>
   </head>
   <body>
     <div class="app-shell">
@@ -36,6 +36,17 @@
       </header>
 
       <main class="workspace" id="workspace">
+        <aside class="conversation-sidebar" aria-label="Conversation history">
+          <button class="new-chat-button" id="newChatBtn" type="button">
+            <span aria-hidden="true">＋</span>
+            New chat
+          </button>
+          <div class="conversation-list-heading">Recent conversations</div>
+          <div class="conversation-list" id="conversationList"></div>
+          <div class="conversation-list-empty" id="conversationListEmpty">
+            Your completed conversations will appear here.
+          </div>
+        </aside>
         <section class="conversation" id="conversation" aria-live="polite">
           <div class="empty-state" id="emptyState">
             <span class="eyebrow">B2B API Debug Console · V3.5</span>
@@ -70,12 +81,12 @@
             <div class="settings-header">
               <div>
                 <span class="section-kicker">Request configuration</span>
-                <h2>Conversation Parameters</h2>
+                <h2>Prompt &amp; File Settings</h2>
               </div>
               <button class="icon-button" id="closeSettingsBtn" type="button" aria-label="Close request configuration">×</button>
             </div>
 
-            <div class="settings-grid">
+            <div class="settings-grid" hidden>
               <div class="scene-detection field-wide">
                 <div>
                   <span>Detected inputScene</span>
@@ -109,8 +120,8 @@
               <label class="field">
                 <span>chatId</span>
                 <span class="input-action">
-                  <input id="chatIdInput" autocomplete="off" />
-                  <button id="regenerateIdsBtn" type="button" title="Regenerate">↻</button>
+                  <input id="chatIdInput" autocomplete="off" readonly />
+                  <button id="regenerateIdsBtn" type="button" title="Start a new chat with new identifiers">↻</button>
                 </span>
               </label>
               <label class="field">
@@ -144,7 +155,7 @@
 
               <label class="check-field">
                 <input id="anonymousToggle" type="checkbox" checked />
-                <span>Omit uid for an anonymous single-turn request</span>
+                <span>Anonymous text chat (file uploads automatically use a session uid)</span>
               </label>
 
               <label class="switch-field" id="historySwitchField">
@@ -155,35 +166,39 @@
                 <input id="historyEnabledToggle" type="checkbox" checked />
                 <span class="switch-control"></span>
               </label>
+              <button class="text-button" id="clearConversationBtn" type="button">
+                Clear stored conversation
+              </button>
 
-              <label class="switch-field">
-                <div>
-                  <strong id="activePromptName">Prompt preset</strong>
-                  <small id="activePromptDescription">Choose a service to load its Prompt</small>
-                </div>
-                <input id="triagePromptToggle" type="checkbox" disabled />
-                <span class="switch-control"></span>
-              </label>
             </div>
+
+            <label class="switch-field prompt-mode-section">
+              <div>
+                <strong id="activePromptName">Prompt mode</strong>
+                <small id="activePromptDescription">Choose a service to load its Prompt</small>
+              </div>
+              <input id="triagePromptToggle" type="checkbox" disabled />
+              <span class="switch-control"></span>
+            </label>
 
             <div class="file-section">
               <div class="file-heading">
                 <div>
-                  <strong>Conversation files</strong>
-                  <small>Paste a public image URL to obtain an inputMediaId, or enter an existing media ID</small>
+                  <strong>Upload report or image by URL</strong>
+                  <small>Paste a direct public file URL or a GitHub repository file link</small>
                 </div>
-                <button class="text-button" id="addFileBtn" type="button">+ Add image or media ID</button>
+                <button class="text-button" id="addFileBtn" type="button">+ Add URL</button>
               </div>
               <div class="file-list" id="fileList"></div>
               <p class="file-help">
-                V3.5 accepts image URLs through fileOcrByUrl. Localhost and private-network
-                URLs are not reachable by Xiaoyi.
+                GitHub <code>blob</code> and <code>raw</code> links are converted to a PDF/image CDN URL automatically.
+                The file must be public; local files and private links cannot be read by Xiaoyi.
               </p>
             </div>
 
-            <details class="advanced-settings">
+            <details class="advanced-settings" hidden>
               <summary>Advanced parameters and developer overrides</summary>
-              <label class="field developer-scene-override">
+              <label class="field developer-scene-override" hidden>
                 <span>inputScene override</span>
                 <select id="instructionSelect">
                   <option value="">Auto detect (recommended)</option>
@@ -194,17 +209,6 @@
                     <option>Multi-type Report Explanation V2</option>
                     <option>Single-image Active Consultation</option>
                     <option>Multimodal Model</option>
-                  </optgroup>
-                  <optgroup label="Documentation examples / special flows">
-                    <option>Continue Consultation</option>
-                    <option>Health Consultation (documentation example)</option>
-                  </optgroup>
-                  <optgroup label="Legacy compatibility">
-                    <option>Medication Advice (yyjy · Legacy)</option>
-                    <option>Report Explanation (bgjd · Legacy)</option>
-                    <option>Hospital Recommendation (yytj · Legacy)</option>
-                    <option>Department Recommendation (kstj · Legacy)</option>
-                    <option>Skin Analysis (pf · Legacy)</option>
                   </optgroup>
                 </select>
                 <small>

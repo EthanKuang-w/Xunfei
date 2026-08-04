@@ -10,17 +10,19 @@ import httpx
 from .config import Settings
 from .errors import PlaygroundError
 
+VALID_OCR_FILE_TYPES = {"image", "pdf"}
+
 
 def validate_public_file_url(file_url: str) -> str:
     value = file_url.strip()
     parsed = urlparse(value)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         raise PlaygroundError(
-            "Image URL must be a complete public HTTP or HTTPS URL."
+            "File URL must be a complete public HTTP or HTTPS URL."
         )
     hostname = parsed.hostname.lower()
     if hostname == "localhost" or hostname.endswith(".localhost"):
-        raise PlaygroundError("The Xiaoyi service cannot read a localhost image URL.")
+        raise PlaygroundError("The Xiaoyi service cannot read a localhost file URL.")
     try:
         address = ipaddress.ip_address(hostname)
     except ValueError:
@@ -33,20 +35,24 @@ def validate_public_file_url(file_url: str) -> str:
         or address.is_unspecified
     ):
         raise PlaygroundError(
-            "The Xiaoyi service cannot read a private-network image URL."
+            "The Xiaoyi service cannot read a private-network file URL."
         )
     return value
 
 
-async def resolve_image_url(
+async def resolve_file_url(
     settings: Settings,
     access_token: str,
     file_url: str,
     *,
+    file_type: str = "image",
     uid: str = "",
 ) -> dict[str, Any]:
     url = validate_public_file_url(file_url)
-    payload: dict[str, str] = {"fileUrl": url, "fileType": "image"}
+    normalised_type = file_type.strip().lower()
+    if normalised_type not in VALID_OCR_FILE_TYPES:
+        raise PlaygroundError("OCR file type must be image or pdf.")
+    payload: dict[str, str] = {"fileUrl": url, "fileType": normalised_type}
     if uid.strip():
         payload["uid"] = uid.strip()
 
@@ -65,20 +71,20 @@ async def resolve_image_url(
             body = json.loads(response.content.decode("utf-8"))
     except httpx.TimeoutException as exc:
         raise PlaygroundError(
-            "Timed out while Xiaoyi downloaded and processed the image URL."
+            "Timed out while Xiaoyi downloaded and processed the file URL."
         ) from exc
     except (httpx.HTTPError, ValueError) as exc:
-        raise PlaygroundError(f"Xiaoyi image OCR request failed: {exc}") from exc
+        raise PlaygroundError(f"Xiaoyi file OCR request failed: {exc}") from exc
 
     if not isinstance(body, dict) or body.get("code") != 1:
         message = body.get("msg") if isinstance(body, dict) else None
         raise PlaygroundError(
-            f"Xiaoyi image OCR request failed: {message or 'unexpected response'}"
+            f"Xiaoyi file OCR request failed: {message or 'unexpected response'}"
         )
     data = body.get("data")
     if not isinstance(data, dict) or not data.get("inputMediaId"):
         raise PlaygroundError(
-            "Xiaoyi image OCR response does not contain data.inputMediaId."
+            "Xiaoyi file OCR response does not contain data.inputMediaId."
         )
 
     return {
@@ -86,4 +92,6 @@ async def resolve_image_url(
         "fileMediaType": data.get("fileMediaType"),
         "fileType": data.get("fileType"),
         "ocrSubType": data.get("ocrSubType"),
+        "ocrObject": data.get("ocrObject"),
+        "ocrData": data,
     }

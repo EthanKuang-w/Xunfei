@@ -8,13 +8,6 @@ const instructionCodes = {
   "Multi-type Report Explanation V2": "multipleReportsExplainV2",
   "Single-image Active Consultation": "imageActiveConsultation",
   "Multimodal Model": "multimodal",
-  "Continue Consultation": "continueDial",
-  "Health Consultation (documentation example)": "healthConsult",
-  "Medication Advice (yyjy · Legacy)": "yyjy",
-  "Report Explanation (bgjd · Legacy)": "bgjd",
-  "Hospital Recommendation (yytj · Legacy)": "yytj",
-  "Department Recommendation (kstj · Legacy)": "kstj",
-  "Skin Analysis (pf · Legacy)": "pf",
 };
 
 const state = {
@@ -39,8 +32,10 @@ const state = {
   requestStartedAt: null,
   appModes: [],
   activeModeId: "",
+  generalPrompt: "",
   appModePickerCollapsed: false,
   promptDrafts: {},
+  conversations: [],
 };
 
 const statusCopy = {
@@ -83,6 +78,121 @@ function showToast(message) {
 function setText(selector, value) {
   const element = $(selector);
   if (element) element.textContent = value;
+}
+
+function currentUid() {
+  return $("#anonymousToggle")?.checked ? "" : $("#uidInput")?.value.trim() || "";
+}
+
+function resetConversationView() {
+  $("#messageList").replaceChildren();
+  $("#emptyState").hidden = false;
+  state.frames = [];
+  state.activeTurn = null;
+  renderFrameList();
+}
+
+function renderStoredTurn(userContent, assistantContent) {
+  $("#emptyState").hidden = true;
+  const turn = document.createElement("article");
+  turn.className = "message-turn";
+  const user = document.createElement("div");
+  user.className = "user-message";
+  const meta = document.createElement("div");
+  meta.className = "message-meta";
+  meta.textContent = "Conversation history";
+  const bubble = document.createElement("div");
+  bubble.className = "user-bubble";
+  bubble.textContent = userContent;
+  user.append(meta, bubble);
+  const assistant = document.createElement("div");
+  assistant.className = "assistant-message";
+  const answer = document.createElement("div");
+  answer.className = "answer-content";
+  answer.textContent = assistantContent;
+  const toolbar = document.createElement("div");
+  toolbar.className = "answer-toolbar";
+  const copy = document.createElement("button");
+  copy.type = "button";
+  copy.textContent = "Copy answer";
+  copy.addEventListener("click", async () => {
+    await navigator.clipboard.writeText(assistantContent);
+    showToast("Answer copied");
+  });
+  toolbar.append(copy);
+  assistant.append(answer, toolbar);
+  turn.append(user, assistant);
+  $("#messageList").append(turn);
+}
+
+function renderConversationList() {
+  const list = $("#conversationList");
+  list.replaceChildren();
+  $("#conversationListEmpty").hidden = Boolean(state.conversations.length);
+  state.conversations.forEach((conversation) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "conversation-list-item";
+    button.classList.toggle("active", conversation.chatId === $("#chatIdInput").value.trim());
+    button.textContent = conversation.title || "New conversation";
+    button.title = conversation.title || conversation.chatId;
+    button.addEventListener("click", () => switchConversation(conversation.chatId));
+    list.append(button);
+  });
+}
+
+async function loadConversationList() {
+  try {
+    const result = await apiJson(`/api/conversations?uid=${encodeURIComponent(currentUid())}`);
+    state.conversations = result.conversations ?? [];
+    renderConversationList();
+  } catch (error) {
+    showToast(`Could not load conversations: ${error.message}`);
+  }
+}
+
+async function switchConversation(chatId) {
+  if (state.running || !chatId) return;
+  try {
+    const result = await apiJson(
+      `/api/conversations/${encodeURIComponent(chatId)}?uid=${encodeURIComponent(currentUid())}`,
+    );
+    state.chatId = chatId;
+    state.traceId = makeUuid();
+    $("#chatIdInput").value = state.chatId;
+    $("#traceIdInput").value = state.traceId;
+    resetConversationView();
+    const messages = result.messages ?? [];
+    for (let index = 0; index < messages.length; index += 2) {
+      const user = messages[index];
+      const assistant = messages[index + 1];
+      if (user?.role === "user" && assistant?.role === "assistant") {
+        renderStoredTurn(user.content, assistant.content);
+      }
+    }
+    updateIdentity();
+    renderConversationList();
+    state.manualJson = false;
+    await refreshPreview(true);
+    $("#conversation").scrollTop = $("#conversation").scrollHeight;
+  } catch (error) {
+    showToast(`Could not open conversation: ${error.message}`);
+  }
+}
+
+function startNewConversation() {
+  if (state.running) return;
+  state.chatId = makeUuid();
+  state.traceId = makeUuid();
+  $("#chatIdInput").value = state.chatId;
+  $("#traceIdInput").value = state.traceId;
+  $("#historyInput").value = "[]";
+  resetConversationView();
+  updateIdentity();
+  renderConversationList();
+  state.manualJson = false;
+  schedulePreview();
+  $("#messageInput").focus();
 }
 
 function instructionLabelForCode(code) {
@@ -129,15 +239,28 @@ function parseJsonField(selector, field, { emptyObjectAsNull = false } = {}) {
   }
 }
 
+function ensureFileRequestUid() {
+  let uid = $("#uidInput").value.trim() || state.uid;
+  if (!uid) uid = makeId("u_");
+  state.uid = uid;
+  $("#uidInput").value = uid;
+  updateIdentity();
+  return uid;
+}
+
 function collectPayload() {
   const historyValue = $("#historyEnabledToggle").checked
     ? parseJsonField("#historyInput", "history")
     : null;
+  const attachedFiles = state.files.filter((file) => file.inputMediaId.trim());
+  const fileUid = attachedFiles.length ? ensureFileRequestUid() : "";
   return {
     input_scene: instructionCodes[selectedInstruction()],
     message: $("#messageInput").value,
-    uid: $("#anonymousToggle").checked ? "" : $("#uidInput").value.trim(),
-    chat_id: $("#chatIdInput").value.trim(),
+    uid: $("#anonymousToggle").checked && !attachedFiles.length
+      ? ""
+      : fileUid || $("#uidInput").value.trim(),
+    chat_id: state.chatId,
     trace_id: $("#traceIdInput").value.trim(),
     thinking: $("#thinkingSelect").value,
     interaction_mode: $("#interactionModeInput").value.trim(),
@@ -205,6 +328,8 @@ async function loadPromptPresets() {
   try {
     const result = await apiJson("/api/prompt/presets");
     state.appModes = result.presets ?? [];
+    state.generalPrompt = result.generalPrompt ?? "";
+    selectGeneralMode({ refresh: false });
     renderAppModes();
     renderAppModePickerState();
     updatePromptDirectToggle();
@@ -276,6 +401,13 @@ function selectAppMode(modeId) {
   const previous = activeAppMode();
   if (previous?.promptConfigured) {
     state.promptDrafts[previous.id] = $("#promptTemplateInput").value;
+  } else if (state.generalPrompt) {
+    state.promptDrafts.general = $("#promptTemplateInput").value;
+  }
+
+  if (state.activeModeId === modeId) {
+    selectGeneralMode();
+    return;
   }
 
   state.activeModeId = modeId;
@@ -307,6 +439,34 @@ function selectAppMode(modeId) {
   updateModeSummary();
   schedulePreview();
   $("#messageInput").focus();
+}
+
+function selectGeneralMode({ refresh = true } = {}) {
+  const previous = activeAppMode();
+  if (previous?.promptConfigured) {
+    state.promptDrafts[previous.id] = $("#promptTemplateInput").value;
+  }
+  state.activeModeId = "";
+  $("#instructionSelect").value = "";
+  $("#messageInput").placeholder = "Ask a general health question in Cantonese, Traditional Chinese, or English.";
+  $("#triagePromptToggle").checked = Boolean(state.generalPrompt);
+  $("#triagePromptToggle").disabled = !state.generalPrompt;
+  $("#promptTemplateInput").disabled = !state.generalPrompt;
+  $("#promptTemplateInput").value = state.promptDrafts.general ?? state.generalPrompt;
+  $("#reportOcrField").hidden = true;
+  $("#healthProfileField").hidden = true;
+  setText("#activePromptName", "General Prompt");
+  setText("#promptTemplateLabel", "General Prompt template");
+  setText(
+    "#activePromptDescription",
+    "Used automatically until one of the four services is selected",
+  );
+  state.manualJson = false;
+  renderAppModes();
+  renderAppModePickerState();
+  updateComposer();
+  updateModeSummary();
+  if (refresh) schedulePreview();
 }
 
 function renderConnection(config = {}) {
@@ -369,21 +529,23 @@ function renderConnection(config = {}) {
 
 function updateIdentity() {
   state.uid = $("#uidInput").value.trim();
-  state.chatId = $("#chatIdInput").value.trim();
   state.traceId = $("#traceIdInput").value.trim();
   const anonymous = $("#anonymousToggle").checked;
-  const visibleUid = anonymous ? "anonymous" : state.uid || "Not provided";
+  const hasFiles = state.files.some((file) => file.inputMediaId.trim());
+  const visibleUid = anonymous && !hasFiles
+    ? "anonymous"
+    : state.uid || "Not provided";
   setText(
     "#uidRequestStatus",
-    anonymous
-      ? "Editable, but omitted from the current request"
+    anonymous && !hasFiles
+      ? "Omitted for text-only requests; file uploads use this session uid"
       : state.uid
         ? "Included in the current request"
         : "Enter a stable user ID to include uid",
   );
   $("#uidRequestStatus").classList.toggle(
     "included",
-    !anonymous && Boolean(state.uid),
+    (!anonymous || hasFiles) && Boolean(state.uid),
   );
   setText("#identityShort", visibleUid.length > 13 ? `${visibleUid.slice(0, 11)}…` : visibleUid);
   setText("#identityUid", visibleUid);
@@ -393,50 +555,9 @@ function updateIdentity() {
 
 function regenerateIds() {
   state.uid = makeId("u_");
-  state.chatId = makeUuid();
-  state.traceId = makeUuid();
   $("#uidInput").value = state.uid;
-  $("#chatIdInput").value = state.chatId;
-  $("#traceIdInput").value = state.traceId;
-  updateIdentity();
-  schedulePreview();
-}
-
-function detectInstruction(text, files = []) {
-  const attachedFiles = files.filter((file) => file.inputMediaId?.trim());
-  const imageFiles = attachedFiles.filter((file) => file.type === "image");
-  const reportFiles = attachedFiles.filter((file) => file.type === "pdf");
-
-  if (
-    attachedFiles.length > 1 ||
-    /multiple reports|several reports|多份报告|多个报告|综合解读/i.test(text)
-  ) {
-    return "Multi-type Report Explanation V2";
-  }
-  if (imageFiles.length === 1) {
-    return "Single-image Active Consultation";
-  }
-  if (
-    reportFiles.length ||
-    /report|examination|laboratory|test result|报告|体检|化验|检查单/i.test(text)
-  ) {
-    return "Health Examination Report Explanation";
-  }
-  if (
-    /medicine|medication|dose|ibuprofen|amoxicillin|药|服用|吃吗|剂量|布洛芬|阿莫西林/i.test(
-      text,
-    )
-  ) {
-    return "Medication Advice (yyjy · Legacy)";
-  }
-  if (
-    /headache|nausea|fever|cough|symptom|unwell|skin|rash|acne|头疼|头痛|恶心|发烧|咳嗽|症状|不舒服|皮肤|皮疹|痘/i.test(
-      text,
-    )
-  ) {
-    return "AI Clinic / Symptom Checker (zzzc)";
-  }
-  return "General Consultation (common)";
+  startNewConversation();
+  loadConversationList();
 }
 
 function sceneDetectionReason(instruction) {
@@ -459,7 +580,6 @@ function sceneDetectionReason(instruction) {
     "AI Clinic / Symptom Checker (zzzc)": "Detected symptom-related wording",
     "Health Examination Report Explanation": "Detected report-related wording",
     "Multi-type Report Explanation V2": "Detected a multi-report request",
-    "Medication Advice (yyjy · Legacy)": "Detected medication-related wording",
     "General Consultation (common)": "Fallback for general health questions",
   };
   return reasons[instruction] || "Automatically selected from the current request";
@@ -473,29 +593,31 @@ function updateModeSummary({ renderFileList = true } = {}) {
   setText(
     "#modeName",
     noSelection
-      ? "Choose a service"
+      ? "General Consultation · General Prompt"
       : `${instructionShort(instruction)} · ${
           automatic ? "App preset" : "Manual override"
         }`,
   );
-  setText("#detectedSceneName", noSelection ? "Choose a service" : instruction);
+  setText("#detectedSceneName", noSelection ? "General Consultation (common)" : instruction);
   setText(
     "#sceneDetectionReason",
     noSelection
-      ? "Select one of the four app services above"
+      ? "No service selected; using the General Prompt"
       : sceneDetectionReason(instruction),
   );
   setText(
     "#promptStatus",
     !mode
-      ? "No Prompt loaded"
+      ? $("#triagePromptToggle").checked
+        ? "General Prompt enabled"
+        : "General Prompt disabled; raw input will be sent"
       : mode.promptConfigured && $("#triagePromptToggle").checked
         ? `${mode.label} Prompt enabled`
         : `${mode.label}: Prompt disabled; raw input will be sent`,
   );
   setText(
     "#sceneModeBadge",
-    noSelection ? "Not selected" : automatic ? "App preset" : "Manual override",
+    noSelection ? "General" : automatic ? "App preset" : "Manual override",
   );
   $("#sceneModeBadge").classList.toggle("manual", !automatic);
   const thinkingLabels = {
@@ -506,7 +628,7 @@ function updateModeSummary({ renderFileList = true } = {}) {
   setText("#reasoningMode", thinkingLabels[$("#thinkingSelect").value]);
   updatePromptDirectToggle();
   if (
-    ["pf", "imageActiveConsultation"].includes(instructionCodes[instruction])
+    instructionCodes[instruction] === "imageActiveConsultation"
   ) {
     if (state.files.length > 1) state.files = state.files.slice(0, 1);
     if (!state.files.length) {
@@ -525,7 +647,7 @@ function updateModeSummary({ renderFileList = true } = {}) {
 function updatePromptDirectToggle() {
   const button = $("#promptDirectToggle");
   const mode = activeAppMode();
-  const available = Boolean(mode?.promptConfigured);
+  const available = Boolean(mode?.promptConfigured || (!mode && state.generalPrompt));
   const enabled = available && $("#triagePromptToggle").checked;
   button.disabled = !available;
   button.classList.toggle("direct", available && !enabled);
@@ -536,7 +658,7 @@ function updatePromptDirectToggle() {
       ? "Prompt ON"
       : "Prompt OFF · Direct";
   button.title = !available
-    ? "Choose a service before changing Prompt mode"
+    ? "Prompt is unavailable"
     : enabled
       ? "Prompt is enabled. Click to send the raw user input directly."
       : "Prompt is disabled. Click to restore the selected service Prompt.";
@@ -561,40 +683,122 @@ function updateSendState() {
   const hasContent =
     $("#messageInput").value.trim() ||
     state.files.some((file) => file.inputMediaId.trim());
-  const hasService = Boolean(state.activeModeId || $("#instructionSelect").value);
-  $("#sendBtn").disabled = !hasService || !hasContent || state.running;
+  $("#sendBtn").disabled = !hasContent || state.running;
 }
 
 function isHttpUrl(value) {
   return /^https?:\/\//i.test(value.trim());
 }
 
-async function resolveImageFile(file) {
-  const fileUrl = file.inputMediaId.trim();
+function inlineFileFromMessage(message) {
+  const match = message.match(
+    /https?:\/\/[^\s]+?\.(?:pdf|png|jpe?g|webp|gif|bmp|tiff?)/i,
+  );
+  if (!match) return null;
+  const url = match[0];
+  return {
+    url,
+    type: /\.pdf$/i.test(url) ? "pdf" : "image",
+    remainingMessage: message.replace(url, " ").replace(/\s+/g, " ").trim(),
+  };
+}
+
+async function prepareInlineFileFromMessage() {
+  const input = $("#messageInput");
+  const inlineFile = inlineFileFromMessage(input.value);
+  if (!inlineFile) return true;
+
+  const existing = state.files.find(
+    (file) => file.sourceUrl === inlineFile.url || file.inputMediaId === inlineFile.url,
+  );
+  const file = existing || {
+    inputMediaId: inlineFile.url,
+    type: inlineFile.type,
+    fileSource: "current",
+    status: "",
+  };
+  if (!existing) state.files.push(file);
+  file.type = inlineFile.type;
+  $("#requestSettings").hidden = false;
+  renderFiles();
+  await resolveFileUrl(file);
+
+  if (isHttpUrl(file.inputMediaId)) {
+    $("#composerError").textContent =
+      "The file URL was detected, but OCR did not complete. The message was not sent.";
+    return false;
+  }
+  input.value = inlineFile.remainingMessage;
+  updateComposer();
+  schedulePreview();
+  return true;
+}
+
+function normalisePublicFileUrl(value) {
+  const original = value.trim();
+  if (!isHttpUrl(original)) return original;
+
+  try {
+    const url = new URL(original);
+    const parts = url.pathname.split("/").filter(Boolean);
+    if (url.hostname === "github.com" && parts[2] === "blob" && parts.length >= 5) {
+      const [owner, repository, , revision, ...filePath] = parts;
+      return `https://cdn.jsdelivr.net/gh/${owner}/${repository}@${revision}/${filePath.join("/")}`;
+    }
+    if (url.hostname === "raw.githubusercontent.com" && parts.length >= 4) {
+      const [owner, repository, revision, ...filePath] = parts;
+      return `https://cdn.jsdelivr.net/gh/${owner}/${repository}@${revision}/${filePath.join("/")}`;
+    }
+  } catch {
+    return original;
+  }
+  return original;
+}
+
+function friendlyOcrError(message) {
+  if (/504|Gateway Time-out/i.test(message)) {
+    return "Xiaoyi OCR timed out while processing this file (upstream 504).";
+  }
+  if (/Timed out while Xiaoyi/i.test(message)) {
+    return "Xiaoyi is still processing the file, but the OCR request timed out.";
+  }
+  if (/系統服務異常|系统服务异常/.test(message)) {
+    return "Xiaoyi OCR returned a system service error. Check that this is a direct public file URL.";
+  }
+  return message;
+}
+
+async function resolveFileUrl(file) {
+  const originalUrl = file.inputMediaId.trim();
+  const fileUrl = normalisePublicFileUrl(originalUrl);
   if (!isHttpUrl(fileUrl) || file.resolving) return;
 
   file.resolving = true;
-  file.status = "Resolving image URL with Xiaoyi OCR…";
+  file.status = fileUrl === originalUrl
+    ? `Uploading URL to Xiaoyi ${file.type.toUpperCase()} OCR…`
+    : `GitHub link converted; uploading to Xiaoyi ${file.type.toUpperCase()} OCR…`;
   renderFiles();
   try {
-    const result = await apiJson("/api/media/resolve-image", {
+    const result = await apiJson("/api/media/resolve-url", {
       method: "POST",
       body: JSON.stringify({
         file_url: fileUrl,
-        uid: $("#anonymousToggle").checked ? "" : $("#uidInput").value.trim(),
+        file_type: file.type,
+        uid: ensureFileRequestUid(),
       }),
     });
     if (!result.ok) throw new Error(result.error);
-    file.sourceUrl = fileUrl;
+    file.sourceUrl = originalUrl;
+    file.resolvedUrl = fileUrl;
     file.inputMediaId = result.inputMediaId;
-    file.type = "image";
+    file.ocrData = result.ocrData;
     file.status = `Ready · inputMediaId ${result.inputMediaId}`;
-    showToast("Image processed and attached");
+    showToast(`${file.type.toUpperCase()} OCR completed and attached`);
     schedulePreview();
     updateSendState();
     updateModeSummary({ renderFileList: false });
   } catch (error) {
-    file.status = `Image processing failed: ${error.message}`;
+    file.status = `OCR processing failed: ${friendlyOcrError(error.message)}`;
   } finally {
     file.resolving = false;
     renderFiles();
@@ -604,22 +808,27 @@ async function resolveImageFile(file) {
 function renderFiles() {
   const list = $("#fileList");
   list.replaceChildren();
-  const imageOnly = ["pf", "imageActiveConsultation"].includes(
-    instructionCodes[selectedInstruction()],
-  );
+  const imageOnly =
+    instructionCodes[selectedInstruction()] === "imageActiveConsultation";
   state.files.forEach((file, index) => {
     const row = document.createElement("div");
     row.className = "file-row";
 
     const mediaId = document.createElement("input");
     mediaId.type = "text";
-    mediaId.placeholder = "Public image URL or existing inputMediaId";
+    mediaId.placeholder = "Paste a public PDF/image URL or GitHub file link";
     mediaId.value = file.inputMediaId;
     mediaId.setAttribute("aria-label", `File ${index + 1} inputMediaId`);
     mediaId.addEventListener("input", () => {
       file.inputMediaId = mediaId.value;
       file.sourceUrl = "";
+      file.resolvedUrl = "";
       file.status = "";
+      file.ocrData = null;
+      if (!imageOnly && /\.pdf(?:$|[?#])/i.test(mediaId.value.trim())) {
+        file.type = "pdf";
+        type.value = "pdf";
+      }
       schedulePreview();
       updateSendState();
       updateModeSummary({ renderFileList: false });
@@ -642,25 +851,10 @@ function renderFiles() {
     type.disabled = imageOnly;
     type.addEventListener("change", () => {
       file.type = type.value;
+      file.ocrData = null;
       updateModeSummary();
       schedulePreview();
-    });
-
-    const source = document.createElement("select");
-    source.setAttribute("aria-label", `File ${index + 1} source`);
-    [
-      ["current", "current"],
-      ["history", "history"],
-    ].forEach(([value, label]) => {
-      const option = document.createElement("option");
-      option.value = value;
-      option.textContent = label;
-      source.append(option);
-    });
-    source.value = file.fileSource;
-    source.addEventListener("change", () => {
-      file.fileSource = source.value;
-      schedulePreview();
+      renderResolveButton();
     });
 
     const remove = document.createElement("button");
@@ -678,17 +872,18 @@ function renderFiles() {
     resolve.type = "button";
     resolve.className = "resolve-file-button";
     const renderResolveButton = () => {
-      resolve.hidden = !isHttpUrl(mediaId.value);
-      resolve.textContent = file.resolving ? "Resolving…" : "Get media ID";
+      resolve.hidden =
+        !isHttpUrl(mediaId.value) || !["image", "pdf"].includes(file.type);
+      resolve.textContent = file.resolving ? "Running OCR…" : "Upload & run OCR";
       resolve.disabled = Boolean(file.resolving);
     };
-    resolve.addEventListener("click", () => resolveImageFile(file));
+    resolve.addEventListener("click", () => resolveFileUrl(file));
     renderResolveButton();
 
-    row.append(mediaId, type, source, resolve, remove);
+    row.append(mediaId, type, resolve, remove);
     if (file.status) {
       const status = document.createElement("small");
-      status.className = file.status.startsWith("Image processing failed")
+      status.className = file.status.startsWith("OCR processing failed")
         ? "file-status error"
         : "file-status";
       status.textContent = file.status;
@@ -696,8 +891,20 @@ function renderFiles() {
     } else if (file.sourceUrl) {
       const status = document.createElement("small");
       status.className = "file-status";
-      status.textContent = `Resolved from ${file.sourceUrl}`;
+      status.textContent = file.resolvedUrl && file.resolvedUrl !== file.sourceUrl
+        ? `GitHub source converted to ${file.resolvedUrl}`
+        : `Resolved from ${file.sourceUrl}`;
       row.append(status);
+    }
+    if (file.ocrData) {
+      const details = document.createElement("details");
+      details.className = "ocr-result";
+      const summary = document.createElement("summary");
+      summary.textContent = "View complete OCR result";
+      const raw = document.createElement("pre");
+      raw.textContent = JSON.stringify(file.ocrData, null, 2);
+      details.append(summary, raw);
+      row.append(details);
     }
     list.append(row);
   });
@@ -707,12 +914,11 @@ function renderFiles() {
 
 function addFile() {
   if (state.files.length >= 5) return;
-  const imageOnly = ["pf", "imageActiveConsultation"].includes(
-    instructionCodes[selectedInstruction()],
-  );
+  const imageOnly =
+    instructionCodes[selectedInstruction()] === "imageActiveConsultation";
   state.files.push({
     inputMediaId: "",
-    type: "image",
+    type: activeAppMode()?.id === "report" ? "pdf" : "image",
     fileSource: "current",
     status: "",
   });
@@ -808,9 +1014,10 @@ function createMessageTurn(message, instruction) {
   meta.textContent = `${instructionShort(instruction)}${code ? ` · ${code}` : ""}`;
   const bubble = document.createElement("div");
   bubble.className = "user-bubble";
-  bubble.textContent =
-    message ||
-    `${state.files.filter((file) => file.inputMediaId).length} file(s) attached`;
+  const attachedCount = state.files.filter((file) => file.inputMediaId).length;
+  bubble.textContent = message
+    ? `${message}${attachedCount ? `\n\n[${attachedCount} file(s) attached]` : ""}`
+    : `${attachedCount} file(s) attached`;
   user.append(meta, bubble);
 
   const assistant = document.createElement("div");
@@ -1079,11 +1286,8 @@ function recordErrorLog(message, details = {}) {
 
 async function sendRequest() {
   $("#composerError").textContent = "";
-  if (!state.activeModeId && !$("#instructionSelect").value) {
-    $("#composerError").textContent =
-      "Choose one of the four app services before sending.";
-    return;
-  }
+  const inlineFileReady = await prepareInlineFileFromMessage();
+  if (!inlineFileReady) return;
   if (state.files.some((file) => isHttpUrl(file.inputMediaId))) {
     $("#composerError").textContent =
       "Resolve each public image URL to an inputMediaId before sending.";
@@ -1122,7 +1326,12 @@ async function sendRequest() {
     const response = await fetch("/api/chat/stream", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ request }),
+      body: JSON.stringify({
+        request,
+        message,
+        history_enabled: $("#historyEnabledToggle").checked,
+        active_chat_id: state.chatId,
+      }),
       signal: controller.signal,
     });
     if (!response.ok) {
@@ -1267,6 +1476,7 @@ function finishTurn(data) {
   setRunning(false);
   state.activeTurn = null;
   regenerateRequestOnly();
+  loadConversationList();
 }
 
 function failTurn(message, summary = null) {
@@ -1298,6 +1508,26 @@ function regenerateRequestOnly() {
   updateIdentity();
   state.manualJson = false;
   schedulePreview();
+}
+
+async function clearCurrentConversation() {
+  try {
+    const result = await apiJson("/api/conversation/clear", {
+      method: "POST",
+      body: JSON.stringify({
+        uid: $("#anonymousToggle").checked ? "" : $("#uidInput").value.trim(),
+        chat_id: $("#chatIdInput").value.trim(),
+      }),
+    });
+    $("#historyInput").value = "[]";
+    state.manualJson = false;
+    resetConversationView();
+    await loadConversationList();
+    schedulePreview();
+    showToast(`Conversation cleared (${result.removedMessages} stored messages)`);
+  } catch (error) {
+    showToast(`Could not clear conversation: ${error.message}`);
+  }
 }
 
 function togglePopover(popover) {
@@ -1395,16 +1625,14 @@ function bindEvents() {
     updateIdentity();
     schedulePreview();
   });
-  $("#chatIdInput").addEventListener("input", () => {
-    updateIdentity();
-    schedulePreview();
-  });
   $("#traceIdInput").addEventListener("input", () => {
     updateIdentity();
     schedulePreview();
   });
   $("#anonymousToggle").addEventListener("change", () => {
     updateIdentity();
+    resetConversationView();
+    loadConversationList();
     schedulePreview();
   });
   $("#regenerateIdsBtn").addEventListener("click", regenerateIds);
@@ -1455,6 +1683,8 @@ function bindEvents() {
     state.historyEnabled = $("#historyEnabledToggle").checked;
     schedulePreview();
   });
+  $("#clearConversationBtn").addEventListener("click", clearCurrentConversation);
+  $("#newChatBtn").addEventListener("click", startNewConversation);
   $("#historyToggleBtn").addEventListener("click", () => {
     $("#historyEnabledToggle").checked = !$("#historyEnabledToggle").checked;
     state.historyEnabled = $("#historyEnabledToggle").checked;
@@ -1570,7 +1800,7 @@ async function init() {
   state.historyEnabled = $("#historyEnabledToggle").checked;
   renderFrameList();
   bindEvents();
-  await Promise.all([loadConfigStatus(), loadPromptPresets()]);
+  await Promise.all([loadConfigStatus(), loadPromptPresets(), loadConversationList()]);
   await refreshPreview(true);
 }
 

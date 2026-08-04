@@ -12,13 +12,6 @@ SCENE_OPTIONS = {
     "Multi-type Report Explanation V2": "multipleReportsExplainV2",
     "Single-image Active Consultation": "imageActiveConsultation",
     "Multimodal Model": "multimodal",
-    "Continue Consultation": "continueDial",
-    "Health Consultation (documentation example)": "healthConsult",
-    "Medication Advice (yyjy · Legacy)": "yyjy",
-    "Report Explanation (bgjd · Legacy)": "bgjd",
-    "Hospital Recommendation (yytj · Legacy)": "yytj",
-    "Department Recommendation (kstj · Legacy)": "kstj",
-    "Skin Analysis (pf · Legacy)": "pf",
 }
 
 VALID_SCENES = set(SCENE_OPTIONS.values())

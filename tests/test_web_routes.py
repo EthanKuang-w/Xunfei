@@ -1,4 +1,6 @@
 import asyncio
+import os
+import tempfile
 import unittest
 from unittest.mock import AsyncMock, patch
 
@@ -7,6 +9,7 @@ from fastapi.testclient import TestClient
 import app
 from app import server
 from xunfei_playground.errors import PlaygroundError
+from xunfei_playground.conversation_store import get_history, reset_conversations
 from xunfei_playground.sse_client import SSEEvent
 
 V35_REQUEST = {
@@ -37,8 +40,18 @@ class WebRouteTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.client_context.__exit__(None, None, None)
 
+    def setUp(self):
+        self.temp_directory = tempfile.TemporaryDirectory()
+        os.environ["XUNFEI_CONVERSATION_DB"] = os.path.join(
+            self.temp_directory.name,
+            "conversations.sqlite3",
+        )
+
     def tearDown(self):
         app.session_registry.reset_registry()
+        reset_conversations()
+        os.environ.pop("XUNFEI_CONVERSATION_DB", None)
+        self.temp_directory.cleanup()
 
     def test_frontend_is_served(self):
         response = self.client.get("/")
@@ -46,6 +59,17 @@ class WebRouteTests(unittest.TestCase):
         self.assertIn("Xunfei Xiaoyi API Playground", response.text)
         self.assertIn("/static/app.js", response.text)
         self.assertIn('id="anonymousToggle" type="checkbox" checked', response.text)
+
+    def test_chat_id_is_fixed_for_the_active_conversation(self):
+        page = self.client.get("/")
+        script = self.client.get("/static/app.js")
+
+        self.assertEqual(page.status_code, 200)
+        self.assertEqual(script.status_code, 200)
+        self.assertIn('id="chatIdInput" autocomplete="off" readonly', page.text)
+        self.assertIn("chat_id: state.chatId", script.text)
+        self.assertIn("function regenerateRequestOnly()", script.text)
+        self.assertIn("state.traceId = makeUuid();", script.text)
 
     def test_legacy_websocket_route_is_not_registered(self):
         self.assertNotIn("/ws/chat", {route.path for route in server.routes})
@@ -64,12 +88,15 @@ class WebRouteTests(unittest.TestCase):
         body = response.json()
         self.assertEqual(body["name"], "specialty_triage")
         self.assertIn("{{用户输入的症状文本}}", body["template"])
-        self.assertIn("【严格禁止事项】", body["template"])
+        self.assertIn("【曉醫共用規則】", body["template"])
+        self.assertIn("【目前模組：專科建議】", body["template"])
 
     def test_app_prompt_presets_expose_four_services(self):
         response = self.client.get("/api/prompt/presets")
         self.assertEqual(response.status_code, 200)
-        presets = response.json()["presets"]
+        body = response.json()
+        self.assertIn("【目前模式：一般健康諮詢】", body["generalPrompt"])
+        presets = body["presets"]
         self.assertEqual(
             [item["id"] for item in presets],
             ["symptom", "report", "medication", "specialty"],
@@ -87,9 +114,20 @@ class WebRouteTests(unittest.TestCase):
                 "specialty": True,
             },
         )
+        for preset in presets:
+            self.assertIn("【曉醫共用規則】", preset["generalPrompt"])
+            self.assertIn("【目前模組：", preset["modulePrompt"])
+            self.assertEqual(
+                preset["promptTemplate"],
+                f'{preset["generalPrompt"].strip()}\n\n{preset["modulePrompt"].strip()}',
+            )
         self.assertEqual(
             {item["inputScene"] for item in presets},
-            {"common"},
+            {"common", "healthExaminationReportExplain"},
+        )
+        self.assertEqual(
+            next(item for item in presets if item["id"] == "report")["inputScene"],
+            "healthExaminationReportExplain",
         )
 
     def test_runtime_configuration_gets_token_without_exposing_it(self):
@@ -217,7 +255,7 @@ class WebRouteTests(unittest.TestCase):
         response = self.client.post(
             "/api/request/preview",
             json={
-                "input_scene": "bgjd",
+                "input_scene": "healthExaminationReportExplain",
                 "message": "请解读报告",
                 "uid": "user123456",
                 "chat_id": "chat-123456",
@@ -240,7 +278,7 @@ class WebRouteTests(unittest.TestCase):
         request = body["request"]
         self.assertEqual(
             request["parameters"]["inputScene"],
-            "bgjd",
+            "healthExaminationReportExplain",
         )
         self.assertEqual(request["parameters"]["thinking"], "enabled")
         self.assertTrue(request["stream"])
@@ -296,7 +334,7 @@ class WebRouteTests(unittest.TestCase):
         self.assertEqual(
             content,
             (
-                "【本次用户输入】\n我头疼两天，还有点恶心\n\n"
+                "【本次用戶輸入】\n我头疼两天，还有点恶心\n\n"
                 "Role: triage assistant\nUser symptoms: 我头疼两天，还有点恶心"
             ),
         )
@@ -310,21 +348,27 @@ class WebRouteTests(unittest.TestCase):
             ),
             patch.object(
                 app,
-                "resolve_image_url",
+                "resolve_file_url",
                 new=AsyncMock(
                     return_value={
                         "inputMediaId": "media-123",
                         "fileMediaType": "picture",
                         "fileType": "skinPictures",
                         "ocrSubType": "humanSkinPhoto",
+                        "ocrObject": {"generalOcrText": "visible OCR"},
+                        "ocrData": {
+                            "inputMediaId": "media-123",
+                            "ocrObject": {"generalOcrText": "visible OCR"},
+                        },
                     }
                 ),
             ) as resolve,
         ):
             response = self.client.post(
-                "/api/media/resolve-image",
+                "/api/media/resolve-url",
                 json={
                     "file_url": "https://cdn.example.com/image.png",
+                    "file_type": "image",
                     "uid": "",
                 },
             )
@@ -332,6 +376,10 @@ class WebRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.json()["ok"])
         self.assertEqual(response.json()["inputMediaId"], "media-123")
+        self.assertEqual(
+            response.json()["ocrData"]["ocrObject"]["generalOcrText"],
+            "visible OCR",
+        )
         self.assertNotIn("private-token", response.text)
         resolve.assert_awaited_once()
 
@@ -416,6 +464,85 @@ class WebRouteTests(unittest.TestCase):
         self.assertIn('"completed": true', response.text)
         self.assertIn('"transport": "sse"', response.text)
         self.assertNotIn("private-token", response.text)
+
+    def test_completed_chat_is_saved_and_added_to_next_preview_history(self):
+        async def fake_events(*_args, **_kwargs):
+            yield SSEEvent(
+                raw='data: {"event":{"type":"TEXT_MESSAGE_CONTENT"}}',
+                data=(
+                    '{"event":{"type":"TEXT_MESSAGE_CONTENT"},'
+                    '"choices":[{"delta":{"content":"assistant reply"}}]}'
+                ),
+            )
+            yield SSEEvent(
+                raw='data: {"event":{"type":"RUN_FINISHED"}}',
+                data='{"event":{"type":"RUN_FINISHED"}}',
+            )
+
+        request = {**V35_REQUEST, "uid": "history-user", "chatId": "history-chat"}
+        with (
+            patch.object(app.token_provider, "get", new=AsyncMock(return_value="private-token")),
+            patch.object(app, "stream_sse_events", new=fake_events),
+        ):
+            response = self.client.post(
+                "/api/chat/stream",
+                json={
+                    "request": request,
+                    "message": "raw user question",
+                    "history_enabled": True,
+                },
+            )
+
+        self.assertIn('"type": "complete"', response.text)
+        self.assertEqual(
+            get_history("history-user", "history-chat"),
+            [
+                {"role": "user", "content": "raw user question", "contentType": "text"},
+                {"role": "assistant", "content": "assistant reply", "contentType": "text"},
+            ],
+        )
+
+        preview = self.client.post(
+            "/api/request/preview",
+            json={
+                "message": "follow-up",
+                "uid": "history-user",
+                "chat_id": "history-chat",
+                "history_enabled": True,
+                "history": [],
+            },
+        ).json()["request"]
+        self.assertEqual(preview["history"], get_history("history-user", "history-chat"))
+
+    def test_clear_conversation_removes_only_matching_uid_and_chat(self):
+        app.append_exchange("user-a", "chat-a", "question", "answer")
+        app.append_exchange("user-b", "chat-b", "other", "reply")
+
+        response = self.client.post(
+            "/api/conversation/clear",
+            json={"uid": "user-a", "chat_id": "chat-a"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["removedMessages"], 2)
+        self.assertEqual(get_history("user-a", "chat-a"), [])
+        self.assertEqual(len(get_history("user-b", "chat-b")), 2)
+
+    def test_conversation_list_and_detail_routes_restore_messages(self):
+        app.append_exchange("restore-user", "restore-chat", "original question", "saved answer")
+
+        listing = self.client.get("/api/conversations", params={"uid": "restore-user"})
+        detail = self.client.get(
+            "/api/conversations/restore-chat",
+            params={"uid": "restore-user"},
+        )
+
+        self.assertEqual(listing.status_code, 200)
+        self.assertEqual(listing.json()["conversations"][0]["chatId"], "restore-chat")
+        self.assertEqual(
+            [item["content"] for item in detail.json()["messages"]],
+            ["original question", "saved answer"],
+        )
 
     def test_v35_chat_route_requires_run_finished_before_success(self):
         async def fake_events(*_args, **_kwargs):
@@ -601,6 +728,21 @@ class WebRouteTests(unittest.TestCase):
         self.assertIn('"type": "error"', response.text)
         self.assertIn('"stage": "authentication"', response.text)
         self.assertIn("缺少 API 配置", response.text)
+
+    def test_v35_chat_route_rejects_chat_id_change_within_active_conversation(self):
+        with patch.object(app.token_provider, "get", new=AsyncMock()) as get_token:
+            response = self.client.post(
+                "/api/chat/stream",
+                json={
+                    "request": V35_REQUEST,
+                    "active_chat_id": "different-active-chat",
+                },
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('"type": "error"', response.text)
+        self.assertIn("does not match the active conversation", response.text)
+        get_token.assert_not_awaited()
 
     def test_v35_chat_route_rejects_invalid_request_before_authentication(self):
         with patch.object(

@@ -1,50 +1,49 @@
 # Xunfei Xiaoyi B2B API Playground
 
-An internal development and testing console for the Xunfei Xiaoyi B2B API V3.5. It generates valid request JSON, obtains and caches an `accessToken`, sends POST requests to the Xiaoyi SSE endpoint, and displays incremental answers and raw lifecycle events in real time.
+An internal QA and integration console for the Xunfei Xiaoyi B2B API V3.5. It builds validated requests, manages multilingual application prompts, resolves public image/PDF URLs through Xiaoyi OCR, proxies streaming conversations, and exposes the raw response lifecycle for debugging.
 
-## What the Playground Is For
+## Current Request Model
 
-Use the Playground before or alongside your own API integration to:
+The Playground has two application layers:
 
-- Verify that a base URL, appId, and secret can obtain an `accessToken`.
-- Build V3.5 request JSON without manually assembling every field.
-- Test different `inputScene`, reasoning, history, file, and extension parameters.
-- Inspect every raw SSE event and the parsed lifecycle.
-- Compare a working Playground request with the request sent by your application.
-- Capture `chatId`, `traceId`, timing information, tool calls, and upstream diagnostics.
+- **General mode**: used when no service is selected. Only the General Prompt is added.
+- **Service mode**: selecting Symptom Consultation, Report Explanation, Medication Consultation, or Specialty Recommendation adds that module's Prompt after the General Prompt.
+
+The General Prompt provides shared safety and language behavior. Module Prompts contain only the rules needed by that service. This keeps the common instructions consistent without making every module carry all four sets of specialist rules.
+
+Supported user language styles include Traditional Chinese, Cantonese, English, and mixed-language input. Replies follow the user's dominant language and preserve meaningful language switching. English medicine names and abbreviations receive a local-language explanation when useful.
 
 ## Architecture
 
 ```text
-Browser
-  ├─ frontend/index.html
-  ├─ frontend/styles.css
-  └─ frontend/app.js
-          │ local HTTP + SSE
-          ▼
-Gradio Server / app.py
-  ├─ configuration and Token routes
-  ├─ request preview and validation
-  └─ local SSE proxy
-          │
-          ├─ config.py
-          ├─ auth.py
-          ├─ request_builder.py
-          ├─ sse_client.py
-          └─ response_parser.py
-                  │ HTTPS + SSE
-                  ▼
-        Xunfei Xiaoyi V3.5 API
+Browser UI
+  frontend/index.html
+  frontend/styles.css
+  frontend/app.js
+          |
+          | local HTTP and SSE
+          v
+FastAPI/Gradio application (app.py)
+  - credential configuration
+  - prompt selection and rendering
+  - request preview and validation
+  - conversation persistence
+  - OCR URL proxy
+  - SSE proxy and diagnostics
+          |
+          | HTTPS and SSE
+          v
+Xunfei Xiaoyi V3.5 API
 ```
 
-The browser only communicates with the local Python service. The `secret` and complete `accessToken` are never returned to frontend JavaScript.
+The browser never receives the saved secret or complete `accessToken`. Credentials and upstream requests are handled by the local Python service.
 
 ## Requirements
 
 - Windows 10 or later
 - Python 3.10 or later
-- Network access to the Xiaoyi API environment
-- A valid Xiaoyi API base URL, appId, and secret
+- Network access to the configured Xiaoyi environment
+- A valid Xiaoyi base URL, appId, and secret
 
 ## Installation
 
@@ -53,18 +52,10 @@ Open PowerShell in the project directory:
 ```powershell
 cd C:\Users\70719\Desktop\xunfei-playground
 python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
-```
-
-If PowerShell blocks `Activate.ps1`, activation is optional. Run the virtual-environment interpreter directly:
-
-```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe app.py
 ```
 
-## Starting the Playground
+## Start the Playground
 
 ```powershell
 .\.venv\Scripts\python.exe app.py
@@ -74,28 +65,24 @@ Open:
 
 <http://127.0.0.1:7860>
 
-Keep the PowerShell window running while using the Playground.
+Use this as the single local Playground instance. Stop the existing process before starting another copy on the same port.
 
-## Configuring API Credentials
+## API Configuration
 
-### Recommended: configure from the interface
+### Configure in the UI
 
-1. Click the connection status button in the top-right corner.
+1. Open **Connection and Authentication** from the top-right status control.
 2. Enter the API Base URL, appId, and secret.
-3. Click **Save and Obtain Token**.
-4. Wait for the status to change to **Token valid**.
+3. Select **Save and Obtain Token**.
+4. Confirm that the interface reports a valid Token.
 
-After successful authentication, the API Base URL, appId, and secret are saved to the local `.env` file. The file is excluded from Git.
+Successful credentials are saved to the local `.env` file, which is excluded from Git. The backend never returns the saved secret to the browser. Leave the secret field blank to keep the current saved secret; provide it again when changing the appId.
 
-The secret field is blank after saving because the backend never sends the saved secret back to the browser. Leave it blank to keep the current secret. Enter it again only when replacing the secret or changing the appId.
-
-### Alternative: configure `.env` manually
+### Configure `.env` manually
 
 ```powershell
 Copy-Item .env.example .env
 ```
-
-Edit `.env`:
 
 ```dotenv
 XUNFEI_BASE_URL=https://your-api-domain
@@ -109,224 +96,214 @@ XUNFEI_HTTP_TIMEOUT=20
 XUNFEI_SSE_TIMEOUT=300
 ```
 
-Restart the Python service after editing `.env`.
+Restart the local service after changing `.env`.
 
-## Sending a Request
+## General and Service Prompts
 
-1. Confirm that the connection status says **Token valid** or **API configured**.
-2. Enter a natural-language question or select a sample prompt.
-3. Click the `+` button to open **Conversation Parameters**.
-4. Select the required scene and optional parameters.
-5. Keep **Anonymous single-turn request** enabled unless you have a real business `uid`.
-6. Click the send button or press Enter.
-7. Watch the answer, lifecycle state, event count, and timing update in real time.
+When no service card is selected, the request uses:
 
-Use Shift+Enter to insert a new line without sending.
+```text
+inputScene: common
+Prompt: General Prompt only
+```
 
-### Scene guidance
+Selecting a service changes the active application Prompt:
 
-- Start with **General Consultation (common)** to verify the basic integration.
-- Specialized scenes may require separate permissions for the configured appId.
-- **AI Clinic / Symptom Checker (zzzc)** may return an empty stream when the appId is not authorized or the environment lacks the required scene configuration.
-- Legacy scenes are clearly marked in the selector and should only be used when the target environment still supports them.
+| Service | Prompt composition | Default inputScene |
+|---|---|---|
+| Symptom Consultation | General + Symptom | `common` |
+| Report Explanation | General + Report | `healthExaminationReportExplain` |
+| Medication Consultation | General + Medication | `common` |
+| Specialty Recommendation | General + Specialty | `common` |
 
-### uid guidance
+The service cards control the application Prompt. They do not create a new conversation. Switching services inside an existing conversation preserves its `chatId` and history.
 
-The V3.5 documentation marks `uid` as optional. The Playground omits it by default because some test environments reject arbitrary generated user IDs.
+Developer View can override `inputScene` for API comparison. Current documented V3.5 scenes are exposed; deprecated V3.1 instruction codes and documentation-only values are not part of the normal selector.
 
-Disable anonymous mode only when you have a real, stable user ID from the integrating business system. The value should be unique within the current appId.
+## Conversation Identity and History
 
-## Inspecting and Editing Request JSON
+The Playground treats one item in **Recent Conversations** as one conversation thread:
 
-Click **Developer View**, then open **Request JSON**.
+- A new `chatId` is generated only when **New chat** is selected.
+- Every turn and service switch in that thread reuses the same `chatId`.
+- A new `traceId` is generated for every request.
+- Opening a recent conversation restores its original `chatId` and locally stored messages.
+- The `chatId` field is read-only in the UI.
+- The backend rejects a manually edited request whose `chatId` does not match the active conversation.
 
-The panel shows the exact JSON that will be sent with the next request. You can:
+Completed exchanges are stored locally in SQLite and keyed by `uid + chatId`. The database is under `.data/` and is excluded from Git.
 
-- Format the JSON.
-- Copy it into Postman, a test case, or your application.
-- Edit it manually for experimental fields.
-- Select **Restore generated JSON** to discard manual changes.
+### UID behavior
 
-Form changes regenerate the preview automatically unless the JSON has been edited manually.
+- Anonymous text-only requests omit `uid`.
+- File OCR requires a stable UID, so the frontend automatically uses the current session UID when a file is resolved or attached.
+- OCR and the subsequent chat request use the same UID.
+- If a real business user ID is available, disable anonymous mode and use that stable ID.
 
-## Inspecting SSE Responses
+`uid`, `chatId`, and `traceId` have different roles: `uid` identifies the user, `chatId` identifies the conversation, and `traceId` identifies one request for diagnostics.
 
-After sending a request, click **View response logs**.
+## Send a Text Request
 
-Available categories:
+1. Confirm that the API is configured.
+2. Keep no service selected for General mode, or select one of the four services.
+3. Enter a question in Traditional Chinese, Cantonese, English, or a mixed style.
+4. Press Enter or select Send. Use Shift+Enter for a new line.
+5. Inspect the streamed answer, timing, `chatId`, `traceId`, and response logs.
+
+## OCR and File URL Flow
+
+The documented V3.5 integration accepts a public file URL; it is not a browser multipart upload endpoint.
+
+```text
+Public image/PDF URL
+  -> POST /api/chatDr-agent/v4/fileOcrByUrl
+  -> data.inputMediaId and OCR result
+  -> attach inputMediaId to parameters.userInput.files
+  -> send the SSE conversation request
+```
+
+To test it:
+
+1. Open **Prompt & File Settings**.
+2. Add a direct public image/PDF URL or a public GitHub repository file link.
+3. Select `image` or `pdf`.
+4. Select **Upload & run OCR**.
+5. Inspect the returned OCR classification and full OCR result.
+6. Send the conversation request after a valid `inputMediaId` is attached.
+
+The generated attachment has this structure:
+
+```json
+{
+  "inputMediaId": "id-returned-by-fileOcrByUrl",
+  "type": "pdf",
+  "fileSource": "current"
+}
+```
+
+Local paths, `localhost`, private-network URLs, and private repository links cannot be downloaded by Xiaoyi. Host the file at a public URL or obtain the vendor's tenant-specific upload service.
+
+### Known V3.5 attachment-chat issue
+
+In the currently configured test environment, PDF OCR can succeed and return a valid `inputMediaId`, while the subsequent SSE attachment conversation returns HTTP 500 with an empty body before any SSE lifecycle event.
+
+Minimal tests produced the same result with both:
+
+```text
+inputScene: healthConsult
+inputScene: healthExaminationReportExplain
+```
+
+The failure also remained with Prompts disabled, empty and non-empty text, a numeric UID shared by OCR and chat, and a newly generated `chatId`. This indicates a failure at the media-to-chat boundary or an upstream entitlement/routing requirement, not a Prompt response failure. Preserve the displayed `traceId` when escalating this issue to Xunfei.
+
+## Developer View
+
+Developer View contains the technical controls intentionally hidden from normal QA use:
+
+- Exact generated request JSON
+- Manual JSON editing and restoration
+- `thinking`, UID, trace ID, device, and language settings
+- `interactionMode` and `interactionStyle`
+- `history`, `background`, `dialStatus`, and `extParams`
+- Complete raw SSE, parsed events, tool calls, and errors
+
+Manual JSON editing is intended for controlled API experiments. Conversation `chatId` consistency is still enforced by the backend.
+
+## Response Logs
+
+Select **View response logs** below a response.
 
 | Category | Contents |
 |---|---|
-| Raw SSE | Every upstream SSE event |
-| Parsed Events | Events with recognized lifecycle data |
+| Raw SSE | Original upstream SSE frames |
+| Parsed Events | Recognized lifecycle events |
 | Tool Calls | Tool start, arguments, results, and timing |
-| Errors | Browser, validation, authentication, HTTP, and upstream lifecycle errors |
+| Errors | Validation, authentication, browser, HTTP, and upstream errors |
 
-Each entry includes its sequence, event type, status, timestamp, and JSON payload. HTTP failures also include safe diagnostic fields such as the upstream URL, status, selected response headers, and a response-body excerpt.
+HTTP failures include safe diagnostic data such as the upstream URL, HTTP status, selected response headers, and a response-body excerpt. Secrets and the complete Token are not included.
 
-## Using the Playground Alongside Your Application
+## Important V3.5 Lifecycle Events
 
-A recommended integration workflow is:
+Typical successful streams include events such as:
 
-1. Make the request work in the Playground using `common`.
-2. Open **Developer View → Request JSON** and copy the successful payload.
-3. Compare it field by field with the payload produced by your application.
-4. Compare the application Authorization header with:
+```text
+RUN_STARTED
+TEXT_MESSAGE_START
+TEXT_MESSAGE_CONTENT
+TEXT_MESSAGE_END
+AGENT_RUN_FINISHED
+RUN_FINISHED
+```
 
-   ```http
-   Authorization: Bearer <accessToken>
-   ```
-
-5. Compare raw SSE lifecycle events, especially:
-
-   ```text
-   RUN_START
-   TEXT_MESSAGE_START
-   TEXT_MESSAGE_CONTENT
-   TEXT_MESSAGE_END
-   AGENT_RUN_FINISHED
-   RUN_FINISHED
-   ```
-
-6. Add optional fields one at a time. This makes it easier to identify a field or scene that triggers an upstream error.
-7. Use the displayed `traceId` when asking the upstream API provider to investigate a failed request.
-
-## Supported Features
-
-- V3.5 general conversation over POST + SSE
-- Automatic V3.5 request construction and validation
-- Automatic `inputScene` routing from the message and attached file types,
-  with an optional developer override
-- Four app-level service presets: symptom consultation, report explanation,
-  medication consultation, and specialty recommendation
-- Editable Prompt templates with support for `{user_input}`,
-  `{report_ocr_content}`, `{user_health_profile}`, and
-  `{{用户输入的症状文本}}`
-- Manual JSON editing, formatting, copying, and restoration
-- V3.5, documentation-example, special-flow, and Legacy scenes
-- `thinking=disabled/enabled/auto`
-- Independent `chatId` and per-request `traceId`
-- Optional `uid`
-- `deviceType`, `lang`, `interactionMode`, and `interactionStyle`
-- File fields: `inputMediaId`, `type`, and `fileSource`
-- Public image URL resolution through the documented V3.5
-  `POST /api/chatDr-agent/v4/fileOcrByUrl` endpoint
-- Editable `history`, `background`, `dialStatus`, and `extParams`
-- In-memory accessToken caching
-- Incremental answer and reasoning display
-- Raw SSE, parsed event, tool-call, and error logs
-- Request cancellation
-
-Automatic conversation-history management is not implemented yet.
-
-### Attach an image
-
-V3.5 does not document a multipart binary-upload endpoint. Its documented image
-flow accepts a URL and returns an `inputMediaId`:
-
-1. Open **Conversation Parameters**.
-2. Select **Single-image Active Consultation** or another file-capable scene.
-3. Click **Add image or media ID**.
-4. Paste a public `http://` or `https://` image URL.
-5. Click **Get media ID**. The local backend obtains/reuses the accessToken,
-   calls `fileOcrByUrl`, and replaces the URL with the returned
-   `data.inputMediaId`.
-6. Send the chat request. The generated `files` entry contains the resolved
-   `inputMediaId`, `type`, and `fileSource`.
-
-An existing `inputMediaId` can be entered directly. A file that exists only on
-the local computer cannot be uploaded through this documented API because the
-Xiaoyi server cannot access `localhost`, private-network addresses, or browser
-object URLs. Put the image at a public URL first, or obtain the vendor's
-separate media-upload API specification if one exists for your tenant.
+The Playground does not mark a request complete unless `RUN_FINISHED` is received. `RUN_ERROR` and `AGENT_RUN_ERROR` are surfaced as failures with their upstream details.
 
 ## Troubleshooting
 
-### Specialty triage prompt
+### Token request fails
 
-Choose one of the four app services before sending a request. Each service loads
-its own editable Prompt and uses the `common` scene by default, which is the
-combination verified to honor custom instructions. A developer can still
-override `inputScene` for comparison testing.
+Confirm that:
 
-For a configured service, the user still enters only the symptom description.
-Before generating the V3.5 request, the local backend replaces the active
-template variables and writes the rendered result to
-`parameters.userInput.content`. The user input is also placed at the
-beginning of the rendered content because the structured Xiaoyi service gives
-earlier text greater practical weight.
-
-Expand **Advanced parameters and developer overrides** to inspect or edit the
-active template. Keep the placeholder in the template. A developer override can
-still select a different `inputScene` for comparison testing.
-
-Report Explanation exposes an optional OCR text field. Medication Consultation
-exposes an optional health-profile field. Blank report OCR content tells Xiaoyi
-to use the attached report; a blank health profile is rendered as not provided.
-
-### API not configured
-
-Open **Connection and Authentication** and enter all three credential fields, or configure the local `.env` file.
-
-### Token request failed
-
-Verify:
-
-- The API Base URL includes `https://`.
+- The base URL includes the correct protocol and environment.
 - The appId and secret belong to the same environment.
-- The machine can reach the API domain and port.
-- The Token endpoint is available in the selected environment.
+- The Authorization scheme matches the tenant configuration.
+- The machine can reach the API host and port.
 
-### HTTP 500 from the SSE endpoint
+### HTTP 500 with an empty attachment response
 
-Start with `common`, enable anonymous mode, and remove optional fields. If the minimal request works, add optional fields back one at a time.
+First confirm that OCR returned `code: 1` and a valid `inputMediaId`. Then inspect the chat `traceId`. If text-only `common` requests work but minimal attachment requests fail before `RUN_STARTED`, use the known attachment-chat issue above when contacting Xunfei.
 
-Some environments return an empty HTTP 500 response when an unsupported `uid` or scene configuration is submitted.
+### Stream ends without `RUN_FINISHED`
+
+Inspect the final raw event. The selected scene may not be enabled for the appId, or the upstream connection may have closed before the final lifecycle event.
 
 ### Business code 4002
 
-This usually means the Authorization value is invalid. Confirm that the header uses the `Bearer` scheme and that the Token has not expired.
-
-### Stream ends without RUN_FINISHED
-
-Open **Response Logs** and inspect the final upstream event. The selected scene may not be enabled for the appId, or the upstream test environment may have closed the connection before emitting its final lifecycle event.
-
-### Port 7860 is already in use
-
-Change the local port in `.env`:
-
-```dotenv
-PLAYGROUND_PORT=7861
-```
-
-Then restart the service and open the new port.
+Confirm that the Authorization header uses the expected scheme and that the Token has not expired.
 
 ## Tests
 
-Run the complete automated test suite:
+Run the full suite:
 
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+Additional static checks:
+
+```powershell
+node --check frontend\app.js
+.\.venv\Scripts\python.exe -m compileall -q app.py xunfei_playground tests
+git diff --check
 ```
 
 ## Project Structure
 
 ```text
 xunfei-playground/
-├─ app.py
-├─ frontend/
-│  ├─ index.html
-│  ├─ app.js
-│  └─ styles.css
-├─ xunfei_playground/
-│  ├─ auth.py
-│  ├─ config.py
-│  ├─ errors.py
-│  ├─ request_builder.py
-│  ├─ response_parser.py
-│  └─ sse_client.py
-├─ tests/
-├─ .env.example
-├─ requirements.txt
-└─ README.md
+|-- app.py
+|-- frontend/
+|   |-- index.html
+|   |-- app.js
+|   `-- styles.css
+|-- xunfei_playground/
+|   |-- auth.py
+|   |-- config.py
+|   |-- conversation_store.py
+|   |-- errors.py
+|   |-- media.py
+|   |-- prompts.py
+|   |-- request_builder.py
+|   |-- response_parser.py
+|   |-- session_registry.py
+|   `-- sse_client.py
+|-- tests/
+|-- .env.example
+|-- requirements.txt
+`-- README.md
 ```
+
+## Security and Repository Hygiene
+
+- `.env`, `.data/`, logs, virtual environments, bytecode, and local runtime files are excluded from Git.
+- Do not paste real secrets or complete Tokens into issue reports.
+- Use `traceId` and sanitized response diagnostics when escalating upstream failures.

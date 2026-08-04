@@ -120,7 +120,7 @@ class RequestBuilderTests(unittest.TestCase):
         request = build_v35_request(
             **{
                 **BASE,
-                "input_scene": "continueDial",
+                "input_scene": "common",
                 "history": [
                     {
                         "role": "user",

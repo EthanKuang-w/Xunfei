@@ -21,9 +21,16 @@ from xunfei_playground.config import (
     save_api_settings,
 )
 from xunfei_playground.errors import PlaygroundError
-from xunfei_playground.media import resolve_image_url
+from xunfei_playground.conversation_store import (
+    append_exchange,
+    clear_conversation,
+    get_history,
+    list_conversations,
+)
+from xunfei_playground.media import resolve_file_url
 from xunfei_playground.prompts import (
     APP_PROMPT_PRESETS,
+    GENERAL_ONLY_PROMPT,
     SPECIALTY_TRIAGE_PROMPT,
     render_prompt_template,
 )
@@ -74,7 +81,7 @@ class PreviewInput(BaseModel):
     dial_status: dict[str, Any] | None = None
     ext_params: dict[str, Any] | None = None
     prompt_enabled: bool = False
-    prompt_template: str = SPECIALTY_TRIAGE_PROMPT
+    prompt_template: str = GENERAL_ONLY_PROMPT
     report_ocr_content: str = ""
     user_health_profile: str = ""
 
@@ -87,10 +94,19 @@ class ConfigureInput(BaseModel):
 
 class ChatStreamInput(BaseModel):
     request: dict[str, Any]
+    message: str = ""
+    history_enabled: bool = True
+    active_chat_id: str = ""
 
 
-class ResolveImageInput(BaseModel):
+class ClearConversationInput(BaseModel):
+    uid: str = ""
+    chat_id: str
+
+
+class ResolveFileInput(BaseModel):
     file_url: str
+    file_type: str = "image"
     uid: str = ""
 
 
@@ -141,6 +157,11 @@ def _build_preview(payload: PreviewInput) -> dict[str, Any]:
         for item in payload.files
         if item.input_media_id.strip() or item.url.strip()
     ]
+    history = payload.history if payload.history_enabled else None
+    if payload.history_enabled:
+        automatic_history = get_history(payload.uid, payload.chat_id)
+        history = [*automatic_history, *(history or [])]
+
     return build_v35_request(
         app_id=settings.app_id or "<Configure XUNFEI_APP_ID>",
         content=content,
@@ -154,7 +175,7 @@ def _build_preview(payload: PreviewInput) -> dict[str, Any]:
         lang=payload.lang,
         device_type=payload.device_type,
         files=files,
-        history=payload.history if payload.history_enabled else None,
+        history=history,
         background=payload.background,
         dial_status=payload.dial_status,
         ext_params=payload.ext_params,
@@ -184,6 +205,7 @@ async def prompt_template() -> dict[str, str]:
 @server.get("/api/prompt/presets")
 async def prompt_presets() -> dict[str, Any]:
     return {
+        "generalPrompt": GENERAL_ONLY_PROMPT,
         "presets": [
             {
                 **preset,
@@ -262,6 +284,22 @@ async def request_preview(payload: PreviewInput) -> dict[str, Any]:
         return {"ok": False, "error": str(exc)}
 
 
+@server.post("/api/conversation/clear")
+async def clear_current_conversation(payload: ClearConversationInput) -> dict[str, Any]:
+    removed = clear_conversation(payload.uid, payload.chat_id)
+    return {"ok": True, "removedMessages": removed}
+
+
+@server.get("/api/conversations")
+async def conversations(uid: str = "") -> dict[str, Any]:
+    return {"ok": True, "conversations": list_conversations(uid)}
+
+
+@server.get("/api/conversations/{chat_id}")
+async def conversation_detail(chat_id: str, uid: str = "") -> dict[str, Any]:
+    return {"ok": True, "chatId": chat_id, "messages": get_history(uid, chat_id, limit=1000)}
+
+
 @server.post("/api/token/refresh")
 async def refresh_token() -> dict[str, Any]:
     token_provider.clear()
@@ -273,15 +311,16 @@ async def refresh_token() -> dict[str, Any]:
         return {"ok": False, "error": str(exc)}
 
 
-@server.post("/api/media/resolve-image")
-async def resolve_image(payload: ResolveImageInput) -> dict[str, Any]:
+@server.post("/api/media/resolve-url")
+async def resolve_file(payload: ResolveFileInput) -> dict[str, Any]:
     try:
         settings = _active_settings()
         access_token = await token_provider.get(settings)
-        result = await resolve_image_url(
+        result = await resolve_file_url(
             settings,
             access_token,
             payload.file_url,
+            file_type=payload.file_type,
             uid=payload.uid,
         )
         return {"ok": True, **result}
@@ -330,6 +369,12 @@ async def chat_stream(
     try:
         _reject_unresolved_file_urls(payload.request)
         validate_v35_request(payload.request)
+        request_chat_id = str(payload.request.get("chatId") or "")
+        if payload.active_chat_id and request_chat_id != payload.active_chat_id:
+            raise PlaygroundError(
+                "The request chatId does not match the active conversation. "
+                "Start a new chat before using a different chatId."
+            )
     except PlaygroundError as exc:
         return StreamingResponse(
             _validation_error_stream(str(exc)),
@@ -422,6 +467,8 @@ async def chat_stream(
                     }
                 )
                 return
+            if payload.history_enabled:
+                append_exchange(uid, chat_id, payload.message, summary.get("answer") or "")
             yield _local_sse(
                 {
                     "type": "complete",

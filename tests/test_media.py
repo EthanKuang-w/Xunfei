@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from xunfei_playground.config import Settings
 from xunfei_playground.errors import PlaygroundError
-from xunfei_playground.media import resolve_image_url, validate_public_file_url
+from xunfei_playground.media import resolve_file_url, validate_public_file_url
 
 
 SETTINGS = Settings(
@@ -48,7 +48,7 @@ class MediaTests(unittest.TestCase):
             return_value=context,
         ):
             result = asyncio.run(
-                resolve_image_url(
+                resolve_file_url(
                     SETTINGS,
                     "private-token",
                     "https://cdn.example.com/image.png",
@@ -62,6 +62,46 @@ class MediaTests(unittest.TestCase):
             json={
                 "fileUrl": "https://cdn.example.com/image.png",
                 "fileType": "image",
+                "uid": "user-123",
+            },
+            headers={
+                "Accept": "application/json",
+                "Content-Type": "application/json",
+                "Authorization": "Bearer private-token",
+            },
+        )
+
+    def test_resolves_public_pdf_url_to_media_id_and_returns_ocr_data(self):
+        response = MagicMock()
+        response.raise_for_status.return_value = None
+        response.content = (
+            b'{"code":1,"data":{"inputMediaId":"pdf-media-1",'
+            b'"fileMediaType":"pdf","ocrObject":{"generalOcrText":"report"}}}'
+        )
+        client = AsyncMock()
+        client.post.return_value = response
+        context = AsyncMock()
+        context.__aenter__.return_value = client
+
+        with patch("xunfei_playground.media.httpx.AsyncClient", return_value=context):
+            result = asyncio.run(
+                resolve_file_url(
+                    SETTINGS,
+                    "private-token",
+                    "https://cdn.example.com/report.pdf",
+                    file_type="pdf",
+                    uid="user-123",
+                )
+            )
+
+        self.assertEqual(result["inputMediaId"], "pdf-media-1")
+        self.assertEqual(result["ocrObject"]["generalOcrText"], "report")
+        self.assertEqual(result["ocrData"]["fileMediaType"], "pdf")
+        client.post.assert_awaited_once_with(
+            "https://api.example.com/api/chatDr-agent/v4/fileOcrByUrl",
+            json={
+                "fileUrl": "https://cdn.example.com/report.pdf",
+                "fileType": "pdf",
                 "uid": "user-123",
             },
             headers={
@@ -88,10 +128,21 @@ class MediaTests(unittest.TestCase):
             self.assertRaisesRegex(PlaygroundError, "inputMediaId"),
         ):
             asyncio.run(
-                resolve_image_url(
+                resolve_file_url(
                     SETTINGS,
                     "private-token",
                     "https://cdn.example.com/image.png",
+                )
+            )
+
+    def test_rejects_unsupported_ocr_file_type_before_network_call(self):
+        with self.assertRaisesRegex(PlaygroundError, "image or pdf"):
+            asyncio.run(
+                resolve_file_url(
+                    SETTINGS,
+                    "private-token",
+                    "https://cdn.example.com/audio.mp3",
+                    file_type="voice",
                 )
             )
 
